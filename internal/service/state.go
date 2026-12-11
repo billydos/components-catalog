@@ -272,7 +272,10 @@ func (s *stateMerger) merge(cur *deviceState, in *DeviceInput, explicit []domain
 	}
 	// Секции групп: заменяется только группа секции входа; значения
 	// канонизируются по параметрам каталога (порядок разных параметров
-	// значимостью не обладает — docs/fill-format.md §4).
+	// значимостью не обладает — docs/fill-format.md §4). Явно пустая
+	// секция ([]) очищает группу и не оставляет в состоянии ключа пустой
+	// группы: иначе повторный импорт того же файла видел бы лишнюю группу
+	// и каждый раз давал Updated.
 	maps.Copy(out.groupValues, cur.groupValues)
 	for _, sec := range in.Sections {
 		g, _ := s.snap.GroupBySection(sec.Section)
@@ -284,7 +287,11 @@ func (s *stateMerger) merge(cur *deviceState, in *DeviceInput, explicit []domain
 				Conditions: sortedCondsInput(v.Conditions),
 			})
 		}
-		out.groupValues[g.Code] = s.canonicalValues(vals)
+		if vals = s.canonicalValues(vals); len(vals) == 0 {
+			delete(out.groupValues, g.Code)
+			continue
+		}
+		out.groupValues[g.Code] = vals
 	}
 	// Исполнения: nil — не менять, иначе полная замена набора. Значения
 	// несут имя секции группы, в которой стоят (проверка принадлежности

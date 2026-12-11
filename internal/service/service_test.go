@@ -202,6 +202,7 @@ func seedTransistors(t *testing.T, svc *DeviceService) {
 func runSuite(t *testing.T, factory configFactory) {
 	t.Run("upsert sections", func(t *testing.T) { suiteUpsertSections(t, factory) })
 	t.Run("attributes text_list", func(t *testing.T) { suiteAttrTextList(t, factory) })
+	t.Run("empty section idempotent", func(t *testing.T) { suiteEmptySectionIdempotent(t, factory) })
 	t.Run("atomic on error", func(t *testing.T) { suiteAtomicOnError(t, factory) })
 	t.Run("write phase rollback", func(t *testing.T) { suiteWritePhaseRollback(t, factory) })
 	t.Run("variants", func(t *testing.T) { suiteVariants(t, factory) })
