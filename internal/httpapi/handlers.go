@@ -29,7 +29,7 @@ func (a *API) handleKinds(w *responseWriter, r *http.Request, _ map[string]strin
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
-	nm := a.namesFor(snap, requestLang(r))
+	nm := newNames(snap, requestLang(r))
 	resp := kindsResponseJSON{Kinds: make([]kindDefJSON, 0, len(snap.Kinds))}
 	for _, k := range snap.Kinds {
 		resp.Kinds = append(resp.Kinds, kindDefJSON{
@@ -57,7 +57,7 @@ func (a *API) handleCatalog(w *responseWriter, r *http.Request, _ map[string]str
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	writeJSON(w, http.StatusOK, catalogToJSON(a.namesFor(snap, lang), snap))
+	writeJSON(w, http.StatusOK, catalogToJSON(newNames(snap, lang), snap))
 }
 
 // handleStats — GET /api/v1/stats: количества по классам, версия схемы,
@@ -112,7 +112,7 @@ func (a *API) handleStats(w *responseWriter, r *http.Request, _ map[string]strin
 			a.writeDomainErr(w, r, err, true)
 			return
 		}
-		writeJSON(w, http.StatusOK, parameterStatsToJSON(a.namesFor(snap, lang), ps))
+		writeJSON(w, http.StatusOK, parameterStatsToJSON(newNames(snap, lang), ps))
 		return
 	}
 	st, err := a.app.Stats(r.Context())
@@ -166,7 +166,7 @@ func (a *API) handleSearch(w *responseWriter, r *http.Request, _ map[string]stri
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
-	q, err := parseSearchQuery(values, snap, a.overlayFor(snap))
+	q, err := parseSearchQuery(values, snap)
 	if err != nil {
 		a.writeDomainErr(w, r, err, true)
 		return
@@ -192,7 +192,7 @@ func (a *API) handleSearch(w *responseWriter, r *http.Request, _ map[string]stri
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
-	writeJSON(w, http.StatusOK, searchPageToJSON(a.namesFor(snap, lang), q.Values, page))
+	writeJSON(w, http.StatusOK, searchPageToJSON(newNames(snap, lang), q.Values, page))
 }
 
 // handleGet — GET /api/v1/components/{kind}/{designation}: карточка
@@ -215,7 +215,7 @@ func (a *API) handleGet(w *responseWriter, r *http.Request, params map[string]st
 		return
 	}
 	varyLanguage(w)
-	writeJSON(w, http.StatusOK, cardToJSON(a.namesFor(snap, requestLang(r)), card))
+	writeJSON(w, http.StatusOK, cardToJSON(newNames(snap, requestLang(r)), card))
 }
 
 // handleGetByID — GET /api/v1/components/id/{id}: карточка по стабильному
@@ -242,7 +242,7 @@ func (a *API) handleGetByID(w *responseWriter, r *http.Request, params map[strin
 		return
 	}
 	varyLanguage(w)
-	writeJSON(w, http.StatusOK, cardToJSON(a.namesFor(snap, requestLang(r)), card))
+	writeJSON(w, http.StatusOK, cardToJSON(newNames(snap, requestLang(r)), card))
 }
 
 // handleSuggest — GET /api/v1/suggest: автодополнение по префиксу
@@ -532,7 +532,7 @@ func (a *API) handleCreate(w *responseWriter, r *http.Request, _ map[string]stri
 		return
 	}
 	writeJSON(w, http.StatusCreated, upsertResponseJSON{
-		Outcome: string(outcome), Card: cardToJSON(a.namesFor(snap, requestLang(r)), card),
+		Outcome: string(outcome), Card: cardToJSON(newNames(snap, requestLang(r)), card),
 	})
 }
 
@@ -584,7 +584,7 @@ func (a *API) handlePut(w *responseWriter, r *http.Request, params map[string]st
 		return
 	}
 	writeJSON(w, http.StatusOK, upsertResponseJSON{
-		Outcome: string(outcome), Card: cardToJSON(a.namesFor(snap, requestLang(r)), card),
+		Outcome: string(outcome), Card: cardToJSON(newNames(snap, requestLang(r)), card),
 	})
 }
 
@@ -696,7 +696,7 @@ func (a *API) handleSourcesList(w *responseWriter, r *http.Request, _ map[string
 		a.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sourcesPageToJSON(a.namesFor(snap, lang), page))
+	writeJSON(w, http.StatusOK, sourcesPageToJSON(newNames(snap, lang), page))
 }
 
 // handleSourceGet — GET /api/v1/sources/{code}: определение источника
@@ -718,7 +718,7 @@ func (a *API) handleSourceGet(w *responseWriter, r *http.Request, params map[str
 		return
 	}
 	varyLanguage(w)
-	writeJSON(w, http.StatusOK, sourceToJSON(a.namesFor(snap, requestLang(r)), *def))
+	writeJSON(w, http.StatusOK, sourceToJSON(newNames(snap, requestLang(r)), *def))
 }
 
 // handleSourcesApply — POST /api/v1/sources: применение определений

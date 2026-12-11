@@ -38,21 +38,12 @@ func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error
 // и определений источников). Вердикт «нет изменений» перепроверяется
 // свежей ревизией: параллельный писатель между чтением снимка и решением
 // не даёт устаревшего пропуска (единственный контролируемый ретрай —
-// по образцу записей устройств). Правило импорта (D14): код, которого нет
-// в снимке, обязан нести название на en (CheckImportNames); сидирование
-// идёт внутренним путём без этого правила — названия кодов сида в бандлах.
+// по образцу записей устройств). Правило импорта (D14, D15): код, которого
+// нет в снимке, обязан нести название на en (CheckImportNames) —
+// названий каталога вне данных нет; сидирование идёт внутренним путём
+// без этого правила (полнота названий сида закреплена тестом).
 func (s *CatalogService) Import(ctx context.Context, in catalog.Input) (bool, error) {
 	return s.importCatalog(ctx, in, catalogImportFill)
-}
-
-// CheckImportNames — правило импорта каталога для вызывающих (импортёр
-// строит по нему отчёт до применения): код, которого нет в снимке cur,
-// обязан нести название на en. Коды сида модуля освобождены от правила:
-// их английские названия — в бандлах (тест полноты), поэтому обновить
-// каталог существующей базы полным экспортом свежей базы после обновления
-// модуля можно без дублирования названий сида.
-func (s *CatalogService) CheckImportNames(cur *catalog.Snapshot, in catalog.Input) []catalog.Problem {
-	return catalog.CheckImportNames(cur, in, isSeedCode)
 }
 
 // catalogImportMode — режим импорта каталога: применяется ли правило
@@ -64,7 +55,7 @@ const (
 	// название на en.
 	catalogImportFill catalogImportMode = iota
 	// catalogImportSeed — сидирование пустой базы: правило названий не
-	// действует (названия кодов сида — бандлы).
+	// действует (сид несёт названия всех своих кодов).
 	catalogImportSeed
 )
 
@@ -85,7 +76,7 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 		// Правило названий — после метасхемы: структурно негодный вход
 		// отвергается со своими нарушениями.
 		if mode == catalogImportFill {
-			if problems := s.CheckImportNames(cur, in); len(problems) > 0 {
+			if problems := catalog.CheckImportNames(cur, in); len(problems) > 0 {
 				return false, problems[0].Err()
 			}
 		}

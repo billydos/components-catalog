@@ -12,7 +12,7 @@ import (
 // snake_case, как в формате наполнения (коды и колонки каталога);
 // контракт закреплён api/openapi.en.yaml и тестами. Отображаемые поля
 // (name, kind_name, system_name, unit name/symbol, description) —
-// локализуемые строки бандлов internal/i18n по локали запроса (D9);
+// названия объектов каталога из данных снимка по локали запроса (D15);
 // кодовые поля всегда канонические.
 
 // fieldJSON — поле разбора обозначения: текстовое либо числовое.
@@ -180,7 +180,7 @@ func cardSourceToJSON(nm names, src service.CardSource) cardSourceJSON {
 
 // sourceJSON — определение источника реестра (GET /sources,
 // GET /sources/{code}): поля SourceInput; type_name — отображаемое
-// название типа по локали, sourcetype.<код> — D9 (как cardSourceJSON).
+// название типа по локали — данные каталога, D15 (как cardSourceJSON).
 type sourceJSON struct {
 	Code      string   `json:"code"`
 	Title     string   `json:"title"`
@@ -683,7 +683,7 @@ type fieldValueDefJSON struct {
 // для построения мультивыборных фильтров: material, subclass,
 // adjustment — константные реестры internal/domain; category — данные
 // каталога (Snapshot.Categories, расширяется импортом; название —
-// хранимое для введённых данными кодов, затем бандл, затем код — D9/D14).
+// данные снимка: запрошенный язык → en → код, D15).
 type fieldDictionariesJSON struct {
 	Material   []fieldValueDefJSON `json:"material"`
 	Subclass   []fieldValueDefJSON `json:"subclass"`

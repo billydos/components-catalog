@@ -6,7 +6,6 @@ import (
 
 	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
-	"github.com/billydos/components-catalog/internal/i18n"
 	"github.com/billydos/components-catalog/seed"
 )
 
@@ -70,8 +69,8 @@ func TestSeedKindsAndSystemsPin(t *testing.T) {
 	}
 }
 
-// Строки validation_rules — пин кодов реестра правил (описания — бандлы
-// internal/i18n: rule.<код>, D9).
+// Строки validation_rules — пин кодов реестра правил (описания — данные
+// каталога, D15).
 func TestSeedRulesPin(t *testing.T) {
 	in := seed.Catalog()
 	want := []catalog.RuleDef{
@@ -604,113 +603,72 @@ func TestSeedSpotChecks(t *testing.T) {
 	}
 }
 
-// expectedBundleKeys — полное ожидаемое множество ключей бандлов i18n:
-// коды сидов (классы, системы+описания, единицы имя+символ, условия,
-// группы, параметры, атрибуты, правила), градации значимости параметров
-// (реестр catalog.Priority), материалы domain.Materials и поля разбора
-// domain.DesignationFieldCodes. Новая группа ключей бандла обязана
-// расширять это множество тем же изменением.
-func expectedBundleKeys(t *testing.T) map[string]bool {
-	t.Helper()
+// Названия стартового каталога и словарей, связанных с кодом, — данные
+// сида (D15): каждый именуемый код сида и каждый код словаря имеет
+// название на всех языках реестра; единицы — символ, системы обозначений —
+// пояснение, enum-значения атрибутов — названия. Названия ссылаются
+// только на коды сида и реестров — иное отвергает ApplyCatalog.
+// Enum-значения параметров (ТКЕ, ряды E) — нотация и названий не требуют.
+func TestSeedNames(t *testing.T) {
 	snap, probs := catalog.ApplyCatalog(nil, seed.Catalog())
 	if len(probs) != 0 {
 		t.Fatalf("проблемы применения сидов: %v", probs)
 	}
-	want := make(map[string]bool, 300)
-	for _, p := range []catalog.Priority{catalog.PriorityPrimary, catalog.PrioritySecondary, catalog.PriorityTertiary} {
-		want["parampriority."+string(p)] = true
+	type named struct {
+		entity catalog.NameEntity
+		code   string
+		fields []string
+	}
+	var objects []named
+	add := func(entity catalog.NameEntity, code string, fields ...string) {
+		objects = append(objects, named{entity: entity, code: code, fields: fields})
 	}
 	for _, k := range snap.Kinds {
-		want["kind."+string(k.Code)] = true
+		add(catalog.NameKinds, string(k.Code), catalog.NameField)
 	}
 	for _, s := range snap.Systems {
-		want["system."+string(s.Code)] = true
-		want["system."+string(s.Code)+".description"] = true
+		add(catalog.NameSystems, string(s.Code), catalog.NameField, catalog.DescriptionField)
 	}
 	for _, u := range snap.Units {
-		want["unit."+u.Code+".name"] = true
-		want["unit."+u.Code+".symbol"] = true
+		add(catalog.NameUnits, u.Code, catalog.NameField, catalog.SymbolField)
 	}
 	for _, c := range snap.Categories {
-		want["category."+c.Code] = true
+		add(catalog.NameCategories, c.Code, catalog.NameField)
 	}
 	for _, st := range snap.SourceTypes {
-		want["sourcetype."+st.Code] = true
+		add(catalog.NameSourceTypes, st.Code, catalog.NameField)
 	}
 	for _, c := range snap.Conditions {
-		want["condition."+c.Code] = true
+		add(catalog.NameConditions, c.Code, catalog.NameField)
 	}
 	for _, g := range snap.Groups {
-		want["group."+g.Code] = true
+		add(catalog.NameGroups, g.Code, catalog.NameField)
 	}
 	for _, p := range snap.Parameters {
-		want["param."+p.Code] = true
+		add(catalog.NameParameters, p.Code, catalog.NameField)
 	}
 	for _, a := range snap.Attributes {
-		want["attr."+a.Code] = true
+		add(catalog.NameAttributes, a.Code, catalog.NameField)
 	}
 	for _, r := range snap.Rules {
-		want["rule."+r.Code] = true
+		add(catalog.NameRules, r.Code, catalog.NameField)
 	}
-	for _, m := range domain.Materials() {
-		want["material."+m.Code] = true
-	}
-	for _, s := range domain.Subclasses() {
-		want["subclass."+s.Code] = true
-	}
-	for _, a := range domain.Adjustments() {
-		want["adjustment."+a.Code] = true
-	}
-	for _, f := range domain.DesignationFieldCodes() {
-		want["field."+f] = true
-	}
-	return want
-}
-
-// Полнота бандлов i18n (D9): каждый ожидаемый ключ каталога имеет
-// непустую строку в en (канонический) и ru; расширение каталога кодом —
-// вместе с записями в бандлах в том же изменении.
-func TestSeedI18nCompleteness(t *testing.T) {
-	for key := range expectedBundleKeys(t) {
-		if !i18n.HasString(i18n.En, key) {
-			t.Errorf("бандл en: отсутствует ключ %q", key)
-		}
-		if !i18n.HasString(i18n.Ru, key) {
-			t.Errorf("бандл ru: отсутствует ключ %q", key)
-		}
-	}
-}
-
-// Обратное направление полноты: каждый ключ бандла соответствует коду
-// каталога — «сироты» (ключи без кода после удаления или переименования
-// кода) не накапливаются.
-func TestSeedI18nNoOrphans(t *testing.T) {
-	want := expectedBundleKeys(t)
-	for _, l := range i18n.Languages() {
-		for _, k := range i18n.Keys(l) {
-			if !want[k] {
-				t.Errorf("бандл %s: ключ %q не соответствует ни одному коду каталога", string(l), k)
+	for _, o := range objects {
+		for _, field := range o.fields {
+			names := snap.NamesOf(catalog.DefinitionName(o.entity, o.code, field))
+			for _, l := range domain.Languages() {
+				if names[string(l)] == "" {
+					t.Errorf("%s %q: нет названия (поле %s) на %s", o.entity, o.code, field, l)
+				}
 			}
 		}
-	}
-}
-
-// Названия enum-значений сидовых атрибутов (D14) — только данными, в
-// бандлы не попадают: каждое enum-значение атрибута сида имеет название на
-// всех языках реестра; названий самих определений сида в данных нет (они —
-// бандлы, TestSeedI18nCompleteness). Enum-значения параметров (ТКЕ, ряды
-// E) — нотация и названий не требуют.
-func TestSeedEnumNames(t *testing.T) {
-	snap, probs := catalog.ApplyCatalog(nil, seed.Catalog())
-	if len(probs) != 0 {
-		t.Fatalf("проблемы применения сидов: %v", probs)
 	}
 	for _, a := range snap.Attributes {
 		if a.Type != catalog.AttrEnum {
 			continue
 		}
 		for _, v := range a.EnumValues {
-			names := snap.NamesOf(catalog.NameAttributes, a.Code, v, catalog.NameField)
+			names := snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, a.Code, v))
 			for _, l := range domain.Languages() {
 				if names[string(l)] == "" {
 					t.Errorf("%s = %q: нет названия на %s", a.Code, v, l)
@@ -718,8 +676,23 @@ func TestSeedEnumNames(t *testing.T) {
 			}
 		}
 	}
+	// Словари, связанные с кодом: названия несёт только сид — по кодам реестров.
+	dictionaries := []catalog.NameEntity{
+		catalog.NameMaterials, catalog.NameSubclasses, catalog.NameAdjustments,
+		catalog.NameDesignationFields, catalog.NamePriorities,
+	}
+	for _, entity := range dictionaries {
+		for _, code := range catalog.DictionaryCodes(entity) {
+			names := snap.NamesOf(catalog.DefinitionName(entity, code, catalog.NameField))
+			for _, l := range domain.Languages() {
+				if names[string(l)] == "" {
+					t.Errorf("%s %q: нет названия на %s", entity, code, l)
+				}
+			}
+		}
+	}
 	for _, r := range snap.Names {
-		if r.Value == "" || r.Entity != catalog.NameAttributes {
+		if r.Value != "" && r.Entity != catalog.NameAttributes {
 			t.Errorf("название вне enum-значений атрибутов: %+v", r)
 		}
 	}

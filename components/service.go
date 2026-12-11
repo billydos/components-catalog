@@ -135,3 +135,8 @@ type (
 	MigrationPlan = service.MigrationPlan
 	MigrationInfo = service.MigrationInfo
 )
+
+// SeedSnapshot — снимок стартового каталога в памяти (тот же состав, что
+// получает пустая база при открытии): названия разрешаются методами
+// снимка (NameIn, NameOrCode); для потребителей, работающих без базы.
+func SeedSnapshot() (*Snapshot, error) { return service.SeedSnapshot() }

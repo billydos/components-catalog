@@ -8,20 +8,22 @@ import (
 	"github.com/billydos/components-catalog/internal/domain"
 )
 
-// Хранимые названия определений каталога (D14). Коды сида получают
-// названия из бандлов internal/i18n; коды, введённые данными, — из секции
-// catalog файла наполнения: названия хранятся строкой на язык (таблица
-// catalog_names), приходят с той же строкой, что вводит код, и замещаются
-// по группе целиком. Группа названий — объект (подраздел, код определения,
-// код enum-значения, поле): во входе ключ группы отсутствует — группа не
+// Хранимые названия кодов (D14, D15): названия всех кодов каталога и
+// словарей, связанных с кодом, — данные строкой на язык (таблица
+// catalog_names). Сид несёт названия стартового каталога и словарей;
+// секция catalog файла наполнения — названия вводимых кодов. Названия
+// приходят с той же строкой, что вводит код, и замещаются по группе
+// целиком. Группа названий — объект (подраздел, код определения, код
+// enum-значения, поле): во входе ключ группы отсутствует — группа не
 // меняется, ключ задан — группа заменяется по языкам (пустая карта —
 // названия группы снимаются).
 
-// NameEntity — подраздел каталога, которому принадлежит название; значения
-// совпадают с ключами подразделов секции catalog файла наполнения.
+// NameEntity — подраздел, которому принадлежит название: подраздел
+// каталога (значения совпадают с ключами секции catalog файла наполнения)
+// либо словарь, связанный с кодом.
 type NameEntity string
 
-// Подразделы с хранимыми названиями (все именуемые подразделы каталога;
+// Подразделы каталога с хранимыми названиями (все именуемые подразделы;
 // привязки систем и правил к классам имён не имеют).
 const (
 	NameKinds       NameEntity = "kinds"
@@ -36,7 +38,19 @@ const (
 	NameRules       NameEntity = "validation_rules"
 )
 
-// Поля названия: name — у любого именуемого подраздела, symbol — только
+// Словари, связанные с кодом: реестры internal/domain и градации
+// catalog.Priority. Расширяются только правкой кода, названия им несёт
+// исключительно сид — секция catalog файла наполнения этих подразделов
+// не имеет.
+const (
+	NameMaterials         NameEntity = "materials"
+	NameSubclasses        NameEntity = "subclasses"
+	NameAdjustments       NameEntity = "adjustments"
+	NameDesignationFields NameEntity = "designation_fields"
+	NamePriorities        NameEntity = "priorities"
+)
+
+// Поля названия: name — у любого именуемого объекта, symbol — только
 // units, description — только designation_systems.
 const (
 	NameField        = "name"
@@ -45,10 +59,11 @@ const (
 )
 
 // nameEntities — именуемые подразделы в стабильном порядке (порядок
-// обхода и сообщений об ошибках).
+// обхода и сообщений об ошибках): каталог, затем словари.
 var nameEntities = []NameEntity{
 	NameKinds, NameSystems, NameUnits, NameCategories, NameSourceTypes,
 	NameConditions, NameGroups, NameParameters, NameAttributes, NameRules,
+	NameMaterials, NameSubclasses, NameAdjustments, NameDesignationFields, NamePriorities,
 }
 
 // Localized — текст по языкам: код языка (реестр domain.Languages) →
@@ -56,13 +71,24 @@ var nameEntities = []NameEntity{
 type Localized map[string]string
 
 // NameKey — группа названий одного объекта: подраздел, код определения,
-// код enum-значения ("" — само определение) и поле. Для enum-значения
-// поле всегда name.
+// код enum-значения (пустая строка — само определение) и поле. Для
+// enum-значения поле всегда name.
 type NameKey struct {
 	Entity NameEntity
 	Code   string
 	Value  string
 	Field  string
+}
+
+// DefinitionName — группа названия определения (объект целиком): подраздел,
+// код и поле.
+func DefinitionName(entity NameEntity, code, field string) NameKey {
+	return NameKey{Entity: entity, Code: code, Field: field}
+}
+
+// EnumValueName — группа названия enum-значения параметра либо атрибута.
+func EnumValueName(entity NameEntity, owner, value string) NameKey {
+	return NameKey{Entity: entity, Code: owner, Value: value, Field: NameField}
 }
 
 // NameRow — строка таблицы catalog_names: пара «язык → текст» группы
@@ -113,6 +139,37 @@ func SortNames(rows []NameRow) {
 	})
 }
 
+// isDictionary сообщает, что подраздел — словарь, связанный с кодом.
+func isDictionary(entity NameEntity) bool {
+	switch entity {
+	case NameMaterials, NameSubclasses, NameAdjustments, NameDesignationFields, NamePriorities:
+		return true
+	}
+	return false
+}
+
+// DictionaryCodes — коды словаря, связанного с кодом, в порядке реестра
+// (пусто — подраздел не словарь).
+func DictionaryCodes(entity NameEntity) []string {
+	switch entity {
+	case NameMaterials:
+		out := make([]string, 0, 8)
+		for _, m := range domain.Materials() {
+			out = append(out, m.Code)
+		}
+		return out
+	case NameSubclasses:
+		return domain.SubclassCodes()
+	case NameAdjustments:
+		return domain.AdjustmentCodes()
+	case NameDesignationFields:
+		return domain.DesignationFieldCodes()
+	case NamePriorities:
+		return []string{string(PriorityPrimary), string(PrioritySecondary), string(PriorityTertiary)}
+	}
+	return nil
+}
+
 // NameObject — объект названий: именуемая строка каталога (подраздел,
 // код определения).
 type NameObject struct {
@@ -128,7 +185,7 @@ type nameRow struct {
 }
 
 // nameObjects перечисляет именуемые строки входа в порядке подразделов
-// и строк.
+// и строк (словари, связанные с кодом, строк входа не имеют).
 func nameObjects(in *Input) []nameRow {
 	var out []nameRow
 	add := func(entity NameEntity, code string, enums []string) {
@@ -137,61 +194,35 @@ func nameObjects(in *Input) []nameRow {
 			enums:      enums,
 		})
 	}
-	for _, entity := range nameEntities {
-		switch entity {
-		case NameKinds:
-			for _, r := range in.Kinds {
-				add(entity, string(r.Code), nil)
-			}
-		case NameSystems:
-			for _, r := range in.Systems {
-				add(entity, string(r.Code), nil)
-			}
-		case NameUnits:
-			for _, r := range in.Units {
-				add(entity, r.Code, nil)
-			}
-		case NameCategories:
-			for _, r := range in.Categories {
-				add(entity, r.Code, nil)
-			}
-		case NameSourceTypes:
-			for _, r := range in.SourceTypes {
-				add(entity, r.Code, nil)
-			}
-		case NameConditions:
-			for _, r := range in.Conditions {
-				add(entity, r.Code, nil)
-			}
-		case NameGroups:
-			for _, r := range in.Groups {
-				add(entity, r.Code, nil)
-			}
-		case NameParameters:
-			for _, r := range in.Parameters {
-				add(entity, r.Code, r.EnumValues)
-			}
-		case NameAttributes:
-			for _, r := range in.Attributes {
-				add(entity, r.Code, r.EnumValues)
-			}
-		case NameRules:
-			for _, r := range in.Rules {
-				add(entity, r.Code, nil)
-			}
-		}
+	for _, k := range in.Kinds {
+		add(NameKinds, string(k.Code), nil)
 	}
-	return out
-}
-
-// NameTargets — объекты входа с непустым кодом: записи каталога замещают
-// хранимые названия по объекту.
-func (in Input) NameTargets() []NameObject {
-	var out []NameObject
-	for _, r := range nameObjects(&in) {
-		if r.Code != "" {
-			out = append(out, r.NameObject)
-		}
+	for _, r := range in.Systems {
+		add(NameSystems, string(r.Code), nil)
+	}
+	for _, r := range in.Units {
+		add(NameUnits, r.Code, nil)
+	}
+	for _, r := range in.Categories {
+		add(NameCategories, r.Code, nil)
+	}
+	for _, r := range in.SourceTypes {
+		add(NameSourceTypes, r.Code, nil)
+	}
+	for _, r := range in.Conditions {
+		add(NameConditions, r.Code, nil)
+	}
+	for _, r := range in.Groups {
+		add(NameGroups, r.Code, nil)
+	}
+	for _, r := range in.Parameters {
+		add(NameParameters, r.Code, r.EnumValues)
+	}
+	for _, r := range in.Attributes {
+		add(NameAttributes, r.Code, r.EnumValues)
+	}
+	for _, r := range in.Rules {
+		add(NameRules, r.Code, nil)
 	}
 	return out
 }
@@ -218,7 +249,8 @@ func indexNameKeys(names map[NameKey]Localized) map[NameObject][]NameKey {
 
 // NameRows — строки хранимых названий входа в каноническом порядке: по
 // группам карты Names; nil и пустая карта — строк нет. Названия
-// enum-значений, выбывших из списка строки, не попадают.
+// enum-значений, выбывших из списка строки, и названия кодов словарей вне
+// реестра не попадают.
 func (in Input) NameRows() []NameRow {
 	if len(in.Names) == 0 {
 		return nil
@@ -230,23 +262,35 @@ func (in Input) NameRows() []NameRow {
 			if key.Value != "" && !slices.Contains(r.enums, key.Value) {
 				continue
 			}
-			for lang, text := range in.Names[key] {
-				if text = strings.TrimSpace(text); text != "" {
-					out = append(out, NameRow{
-						Entity: key.Entity, Code: key.Code, Value: key.Value,
-						Field: key.Field, Lang: lang, Text: text,
-					})
-				}
-			}
+			out = appendNameRows(out, key, in.Names[key])
+		}
+	}
+	for key, lv := range in.Names {
+		if isDictionary(key.Entity) && slices.Contains(DictionaryCodes(key.Entity), key.Code) {
+			out = appendNameRows(out, key, lv)
 		}
 	}
 	SortNames(out)
 	return out
 }
 
-// validateNames — внутренняя согласованность названий входа: ключ
-// ссылается на строку входа того же подраздела, поле и enum-значение
-// допустимы для объекта, языки входят в реестр, тексты непусты.
+// appendNameRows — строки группы: непустые (после trim) тексты по языкам.
+func appendNameRows(out []NameRow, key NameKey, lv Localized) []NameRow {
+	for lang, text := range lv {
+		if text = strings.TrimSpace(text); text != "" {
+			out = append(out, NameRow{
+				Entity: key.Entity, Code: key.Code, Value: key.Value,
+				Field: key.Field, Lang: lang, Text: text,
+			})
+		}
+	}
+	return out
+}
+
+// validateNames — внутренняя согласованность названий входа: ключ ссылается
+// на строку входа того же подраздела (для словарей — на код реестра), поле
+// и enum-значение допустимы для объекта, языки входят в реестр, тексты
+// непусты.
 func validateNames(in Input) []Problem {
 	rows := make(map[NameObject]nameRow, len(in.Names))
 	for _, r := range nameObjects(&in) {
@@ -254,21 +298,29 @@ func validateNames(in Input) []Problem {
 	}
 	var probs []Problem
 	for _, key := range slices.SortedFunc(maps.Keys(in.Names), CompareNameKeys) {
-		row, ok := rows[NameObject{Entity: key.Entity, Code: key.Code}]
-		if !ok {
-			probs = append(probs, metaProblem(domain.MsgMetaNameNoRow,
-				string(key.Entity), key.Code))
-			continue
-		}
 		if !nameFieldValid(key.Entity, key.Value, key.Field) {
 			probs = append(probs, metaProblem(domain.MsgMetaNameField,
 				string(key.Entity), key.Code, key.Field))
 			continue
 		}
-		if key.Value != "" && len(in.Names[key]) > 0 && !slices.Contains(row.enums, key.Value) {
-			probs = append(probs, metaProblem(domain.MsgMetaNameEnumValue,
-				key.Code, key.Value))
-			continue
+		if isDictionary(key.Entity) {
+			if !slices.Contains(DictionaryCodes(key.Entity), key.Code) {
+				probs = append(probs, metaProblem(domain.MsgMetaNameDictionaryCode,
+					string(key.Entity), key.Code))
+				continue
+			}
+		} else {
+			row, ok := rows[key.object()]
+			if !ok {
+				probs = append(probs, metaProblem(domain.MsgMetaNameNoRow,
+					string(key.Entity), key.Code))
+				continue
+			}
+			if key.Value != "" && len(in.Names[key]) > 0 && !slices.Contains(row.enums, key.Value) {
+				probs = append(probs, metaProblem(domain.MsgMetaNameEnumValue,
+					key.Code, key.Value))
+				continue
+			}
 		}
 		for _, lang := range slices.Sorted(maps.Keys(in.Names[key])) {
 			if !domain.Language(lang).IsValid() {
@@ -285,8 +337,14 @@ func validateNames(in Input) []Problem {
 	return probs
 }
 
+// object — объект названий группы (enum-значение принадлежит своему
+// определению).
+func (key NameKey) object() NameObject {
+	return NameObject{Entity: key.Entity, Code: key.Code}
+}
+
 // nameFieldValid — допустимость поля названия для объекта: name — у любого
-// именуемого подраздела, symbol — только units, description — только
+// именуемого объекта, symbol — только units, description — только
 // designation_systems; enum-значение — только у параметров и атрибутов
 // и только с полем name.
 func nameFieldValid(entity NameEntity, value, field string) bool {
@@ -327,22 +385,18 @@ func validateTypeChanges(base *Snapshot, in Input) []Problem {
 
 // CheckImportNames — правило импорта каталога: код, которого нет в снимке
 // base, обязан нести название на каноническом en (name.en) — каждый
-// отображаемый код каталога имеет английское название: данные — в
-// хранилище. Исключение — коды, чьё английское название обеспечено вне
-// хранилища: known сообщает, что код входит в сид модуля (название — в
-// бандлах, тест полноты); nil — таких кодов нет. К сидированию правило не
-// применяется. Проблемы — в порядке подразделов и строк входа.
-func CheckImportNames(base *Snapshot, in Input, known func(entity NameEntity, code string) bool) []Problem {
-	if known == nil {
-		known = func(NameEntity, string) bool { return false }
-	}
+// отображаемый код каталога имеет английское название в хранилище (D15:
+// названия — только данные, бандлов названий нет). К сидированию правило
+// не применяется (полнота названий сида — TestSeedNames). Проблемы — в
+// порядке подразделов и строк входа.
+func CheckImportNames(base *Snapshot, in Input) []Problem {
 	var probs []Problem
 	for _, r := range nameObjects(&in) {
-		if r.Code == "" || snapshotHasCode(base, r.Entity, r.Code) {
+		if r.Code == "" || base.HasNameObject(DefinitionName(r.Entity, r.Code, NameField)) {
 			continue
 		}
-		name := in.Names[NameKey{Entity: r.Entity, Code: r.Code, Field: NameField}][string(domain.LanguageEn)]
-		if strings.TrimSpace(name) == "" && !known(r.Entity, r.Code) {
+		name := in.Names[DefinitionName(r.Entity, r.Code, NameField)][string(domain.LanguageEn)]
+		if strings.TrimSpace(name) == "" {
 			probs = append(probs, metaProblem(domain.MsgMetaNameEnRequired,
 				string(r.Entity), r.Code))
 		}
@@ -350,72 +404,145 @@ func CheckImportNames(base *Snapshot, in Input, known func(entity NameEntity, co
 	return probs
 }
 
-// snapshotHasCode — есть ли в снимке определение с кодом подраздела.
-func snapshotHasCode(s *Snapshot, entity NameEntity, code string) bool {
+// HasNameObject сообщает, есть ли объект названий: определение с кодом
+// подраздела в снимке (для enum-значения — само значение в списке
+// параметра либо атрибута); код словаря, связанного с кодом, — в реестре
+// (реестр не зависит от снимка).
+func (s *Snapshot) HasNameObject(key NameKey) bool {
+	if isDictionary(key.Entity) {
+		return key.Value == "" && slices.Contains(DictionaryCodes(key.Entity), key.Code)
+	}
 	if s == nil {
 		return false
 	}
-	switch entity {
+	switch key.Entity {
+	case NameParameters, NameAttributes:
+		var enums []string
+		var ok bool
+		if key.Entity == NameParameters {
+			var def *ParameterDef
+			if def, ok = s.Parameter(key.Code); ok {
+				enums = def.EnumValues
+			}
+		} else {
+			var def *AttributeDef
+			if def, ok = s.Attribute(key.Code); ok {
+				enums = def.EnumValues
+			}
+		}
+		return ok && (key.Value == "" || slices.Contains(enums, key.Value))
 	case NameKinds:
-		_, ok := s.Kind(domain.Kind(code))
+		_, ok := s.Kind(domain.Kind(key.Code))
 		return ok
 	case NameSystems:
-		_, ok := s.System(domain.System(code))
+		_, ok := s.System(domain.System(key.Code))
 		return ok
 	case NameUnits:
-		_, ok := s.Unit(code)
+		_, ok := s.Unit(key.Code)
 		return ok
 	case NameCategories:
-		_, ok := s.Category(code)
+		_, ok := s.Category(key.Code)
 		return ok
 	case NameSourceTypes:
-		_, ok := s.SourceType(code)
+		_, ok := s.SourceType(key.Code)
 		return ok
 	case NameConditions:
-		_, ok := s.Condition(code)
+		_, ok := s.Condition(key.Code)
 		return ok
 	case NameGroups:
-		_, ok := s.Group(code)
-		return ok
-	case NameParameters:
-		_, ok := s.Parameter(code)
-		return ok
-	case NameAttributes:
-		_, ok := s.Attribute(code)
+		_, ok := s.Group(key.Code)
 		return ok
 	case NameRules:
-		return slices.ContainsFunc(s.Rules, func(r RuleDef) bool { return r.Code == code })
+		return key.Code != "" && slices.ContainsFunc(s.Rules, func(r RuleDef) bool { return r.Code == key.Code })
 	}
 	return false
 }
 
-// NamesOf возвращает хранимые названия группы снимка: копия «язык →
-// текст», nil — названий нет.
-func (s *Snapshot) NamesOf(entity NameEntity, code, value, field string) Localized {
+// nameIndex — индекс хранимых названий по группам; строится один раз при
+// первом обращении к названиям (снимок считается заполненным до чтения).
+func (s *Snapshot) nameIndex() map[NameKey]Localized {
+	s.namesOnce.Do(func() {
+		idx := make(map[NameKey]Localized, len(s.Names))
+		for _, r := range s.Names {
+			key := r.Key()
+			if idx[key] == nil {
+				idx[key] = make(Localized, 2)
+			}
+			idx[key][r.Lang] = r.Text
+		}
+		s.nameIdx = idx
+	})
+	return s.nameIdx
+}
+
+// Name возвращает хранимое название группы на языке lang без отката;
+// false — названия на этом языке нет.
+func (s *Snapshot) Name(key NameKey, lang string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	text, ok := s.nameIndex()[key][lang]
+	return text, ok && text != ""
+}
+
+// NameIn возвращает название группы для языка want с откатом на
+// канонический en; пустая строка — названия нет.
+func (s *Snapshot) NameIn(key NameKey, want string) string {
+	if text, ok := s.Name(key, want); ok {
+		return text
+	}
+	if want == string(domain.LanguageEn) {
+		return ""
+	}
+	text, _ := s.Name(key, string(domain.LanguageEn))
+	return text
+}
+
+// NameOrCode — NameIn, а без названия — сам код объекта: последняя
+// инстанция цепочки разрешения названия на краю (хранимое → en → код).
+func (s *Snapshot) NameOrCode(key NameKey, want string) string {
+	if text := s.NameIn(key, want); text != "" {
+		return text
+	}
+	return key.Code
+}
+
+// NamesOf возвращает копию названий группы снимка «язык → текст»; nil —
+// названий нет.
+func (s *Snapshot) NamesOf(key NameKey) Localized {
 	if s == nil {
 		return nil
 	}
-	var out Localized
-	for _, r := range s.Names {
-		if r.Entity == entity && r.Code == code && r.Value == value && r.Field == field {
-			if out == nil {
-				out = make(Localized, 1)
-			}
-			out[r.Lang] = r.Text
-		}
+	names := s.nameIndex()[key]
+	if names == nil {
+		return nil
 	}
-	return out
+	return maps.Clone(names)
 }
 
-// EachName перебирает строки хранимых названий снимка в каноническом
-// порядке групп; сигнатура callback — форма Overlay.Add internal/i18n.
-func (s *Snapshot) EachName(yield func(entity, code, value, field, lang, text string)) {
+// CodeByName канонизирует название объекта подраздела (любого из
+// хранимых языков) в код: точный код из codes либо название — для фильтров
+// поиска на краю. codes — допустимые коды (словарь каталога либо
+// реестра); пустой name не канонизируется.
+func (s *Snapshot) CodeByName(entity NameEntity, name string, codes []string) (string, bool) {
+	if name == "" {
+		return "", false
+	}
+	if slices.Contains(codes, name) {
+		return name, true
+	}
 	if s == nil {
-		return
+		return "", false
 	}
-	for _, r := range s.Names {
-		yield(string(r.Entity), r.Code, r.Value, r.Field, r.Lang, r.Text)
+	for _, code := range codes {
+		key := DefinitionName(entity, code, NameField)
+		for _, text := range s.nameIndex()[key] {
+			if text == name {
+				return code, true
+			}
+		}
 	}
+	return "", false
 }
 
 // fillNameDefaults дополняет названия строк входа группами снимка base:
@@ -464,8 +591,9 @@ func fillNameDefaults(base *Snapshot, in Input) Input {
 // строки входа названия её объекта замещаются строками NameRows входа —
 // FillDefaults дополнил вход группами снимка, поэтому набор полон (группы
 // снимка, перекрытые группами входа); названия enum-значений, выбывших из
-// списка строки, уходят вместе со значениями. Прочие объекты не
-// затрагиваются.
+// списка строки, уходят вместе со значениями. Названия словарей, связанных
+// с кодом, замещаются по группам ключей входа (несёт только сид); прочие
+// объекты не затрагиваются.
 func applyNames(out *Snapshot, in Input) {
 	if len(in.Names) == 0 {
 		return
@@ -474,6 +602,11 @@ func applyNames(out *Snapshot, in Input) {
 	for _, r := range nameObjects(&in) {
 		if r.Code != "" {
 			touched[r.NameObject] = true
+		}
+	}
+	for key := range in.Names {
+		if key.Code != "" && slices.Contains(DictionaryCodes(key.Entity), key.Code) {
+			touched[key.object()] = true
 		}
 	}
 	out.Names = slices.DeleteFunc(out.Names, func(row NameRow) bool {

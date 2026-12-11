@@ -139,7 +139,7 @@ type FindResult struct {
 }
 
 // CardAttribute — значение атрибута в карточке (отображаемое название —
-// бандлы internal/i18n: attr.<код> — D9).
+// данные каталога, D15).
 type CardAttribute struct {
 	Code string
 	Text *string
@@ -157,8 +157,8 @@ type CardAttribute struct {
 }
 
 // CardValue — значение параметра с условиями в карточке (отображаемые
-// название и символ единицы — бандлы internal/i18n: param.<код>,
-// unit.<код>.symbol — D9; Unit — канонический код). Localized — варианты
+// название и символ единицы — данные каталога, D15; Unit —
+// канонический код). Localized — варианты
 // текста по языкам одной строкой на язык (колонки поиска локализуемых
 // атрибутов, D14); nil у параметров и значений без объявленного языка.
 type CardValue struct {
@@ -173,7 +173,7 @@ type CardValue struct {
 }
 
 // CardGroup — группа каталога со значениями на карточке (отображаемое
-// название — бандлы internal/i18n: group.<код> — D9).
+// название — данные каталога, D15).
 type CardGroup struct {
 	Code    string
 	Section string
@@ -241,7 +241,7 @@ type CardSynonym struct {
 
 // CardSource — источник данных записи на карточке: полное библиогра-
 // фическое определение и заметка места в источнике (Note). Отображаемое
-// название типа — бандлы internal/i18n: sourcetype.<код> (D9); порядок —
+// название типа — данные каталога (D15); порядок —
 // канонический, по коду источника.
 type CardSource struct {
 	Code      string

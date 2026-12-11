@@ -23,49 +23,60 @@ func (d *DB) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck — чтение без побочных эффектов
+	return loadSnapshot(ctx, tx)
+}
 
-	rev, err := catalogRevision(ctx, tx)
+// LoadSnapshot читает снимок каталога внутри транзакции записи — тем же
+// составом, что и чтение из пула (шаг миграции, меняющий данные каталога,
+// видит состояние своей транзакции).
+func (t *Tx) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {
+	return loadSnapshot(ctx, t.tx)
+}
+
+// loadSnapshot — чтение снимка каталога одним запросником.
+func loadSnapshot(ctx context.Context, q queryer) (*catalog.Snapshot, error) {
+	rev, err := catalogRevision(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	snap := &catalog.Snapshot{Revision: rev}
-	if snap.Kinds, err = loadKinds(ctx, tx); err != nil {
+	if snap.Kinds, err = loadKinds(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Systems, err = loadSystems(ctx, tx); err != nil {
+	if snap.Systems, err = loadSystems(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.SystemKinds, err = loadSystemKinds(ctx, tx); err != nil {
+	if snap.SystemKinds, err = loadSystemKinds(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Units, err = loadUnits(ctx, tx); err != nil {
+	if snap.Units, err = loadUnits(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Categories, err = loadCategories(ctx, tx); err != nil {
+	if snap.Categories, err = loadCategories(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.SourceTypes, err = loadSourceTypes(ctx, tx); err != nil {
+	if snap.SourceTypes, err = loadSourceTypes(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Conditions, err = loadConditions(ctx, tx); err != nil {
+	if snap.Conditions, err = loadConditions(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Groups, err = loadGroups(ctx, tx); err != nil {
+	if snap.Groups, err = loadGroups(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Rules, err = loadRules(ctx, tx); err != nil {
+	if snap.Rules, err = loadRules(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.KindRules, err = loadKindRules(ctx, tx); err != nil {
+	if snap.KindRules, err = loadKindRules(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Parameters, err = loadParameters(ctx, tx); err != nil {
+	if snap.Parameters, err = loadParameters(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Attributes, err = loadAttributeDefs(ctx, tx); err != nil {
+	if snap.Attributes, err = loadAttributeDefs(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Names, err = loadNames(ctx, tx); err != nil {
+	if snap.Names, err = loadNames(ctx, q); err != nil {
 		return nil, err
 	}
 	return snap, nil

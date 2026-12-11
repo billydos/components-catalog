@@ -2640,7 +2640,7 @@ func suiteCatalogImport(t *testing.T, factory configFactory) {
 	if err != nil {
 		t.Fatalf("снимок: %v", err)
 	}
-	if names := snap.NamesOf(catalog.NameCategories, "choke", "", catalog.NameField); names["ru"] != "дроссель" {
+	if names := snap.NamesOf(catalog.DefinitionName(catalog.NameCategories, "choke", catalog.NameField)); names["ru"] != "дроссель" {
 		t.Fatalf("хранимые названия категории: %v", names)
 	}
 	if _, ok := snap.Category("choke"); !ok {

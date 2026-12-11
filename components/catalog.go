@@ -108,6 +108,17 @@ const (
 	DescriptionField = catalog.DescriptionField
 )
 
+// Подразделы названий словарей, связанных с кодом (D15): названия несёт
+// только сид, коды — реестры internal/domain и catalog.Priority.
+
+const (
+	NameMaterials         = catalog.NameMaterials
+	NameSubclasses        = catalog.NameSubclasses
+	NameAdjustments       = catalog.NameAdjustments
+	NameDesignationFields = catalog.NameDesignationFields
+	NamePriorities        = catalog.NamePriorities
+)
+
 // Роли условий в наборе условий параметра.
 
 type ConditionMode = catalog.ConditionMode

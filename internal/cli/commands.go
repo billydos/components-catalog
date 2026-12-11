@@ -96,8 +96,8 @@ func runMigrate(ctx context.Context, opts *options, pos []string, stdout, stderr
 }
 
 // runParse — разбор обозначений с автодетектом класса и системы;
-// без --db/--dsn работает над реестрами домена, с базой — над каталогом
-// (названия — с хранимым слоем).
+// без --db/--dsn работает над реестрами домена (названия — снимок сида
+// в памяти), с базой — над каталогом базы.
 func runParse(ctx context.Context, opts *options, pos []string, stdout, stderr io.Writer) int {
 	exit := 0
 	if opts.hasDB() {
@@ -122,7 +122,11 @@ func runParse(ctx context.Context, opts *options, pos []string, stdout, stderr i
 		}
 		return exit
 	}
-	nm := newNames(nil, opts.langOf())
+	snap, err := service.SeedSnapshot()
+	if err != nil {
+		return fail(stderr, opts.langOf(), err)
+	}
+	nm := newNames(snap, opts.langOf())
 	for _, arg := range pos {
 		p, err := domain.ParseDesignationForSystem(arg, domain.System(opts.system), opts.kindFlagOf())
 		if err != nil {
@@ -313,19 +317,22 @@ func sectionOf(snap *catalog.Snapshot, group string) string {
 func canonicalizeFilter(name, value string, snap *catalog.Snapshot) (string, error) {
 	switch name {
 	case "material":
-		if code, ok := i18n.MaterialCode(value); ok {
+		if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameMaterials, value,
+			catalog.DictionaryCodes(catalog.NameMaterials)); ok {
 			return code, nil
 		}
 		return value, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgUnknownMaterial, value)
 	case "subclass":
-		if code, ok := i18n.SubclassCode(value); ok {
+		if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameSubclasses, value,
+			catalog.DictionaryCodes(catalog.NameSubclasses)); ok {
 			return code, nil
 		}
 		return value, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgUnknownSubclass, value, strings.Join(domain.SubclassCodes(), ", "))
 	case "adjustment":
-		if code, ok := i18n.AdjustmentCode(value); ok {
+		if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameAdjustments, value,
+			catalog.DictionaryCodes(catalog.NameAdjustments)); ok {
 			return code, nil
 		}
 		return value, domain.NewErrorf(domain.CodeValidationFailed,
@@ -338,9 +345,8 @@ func canonicalizeFilter(name, value string, snap *catalog.Snapshot) (string, err
 		return canonical, nil
 	case "category":
 		if snap != nil {
-			// Хранимые названия категорий, введённых данными, канонизируются
-			// наравне с бандловыми сида (D14).
-			if code, ok := newNames(snap, i18n.En).categoryCode(value, snap.CategoryCodes()); ok {
+			// Категория канонизируется и названием любого из хранимых языков.
+			if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameCategories, value, snap.CategoryCodes()); ok {
 				return code, nil
 			}
 			return value, domain.NewErrorf(domain.CodeValidationFailed,

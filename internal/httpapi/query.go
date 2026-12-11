@@ -9,7 +9,6 @@ import (
 
 	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
-	"github.com/billydos/components-catalog/internal/i18n"
 	"github.com/billydos/components-catalog/internal/service"
 )
 
@@ -74,10 +73,11 @@ func repeatableQueryParam(name string) bool {
 }
 
 // parseSearchQuery разбирает параметры поиска в запрос сервисного слоя;
-// ov — слой хранимых названий каталога снимка (канонизация category);
+// названия словарных фильтров канонизируются по названиям снимка каталога
+// (запрошенный язык не важен — название любого хранимого языка);
 // применимость фильтров к классу и типы значений проверяет сервис
 // (единственная точка валидации — тексты ошибок не дублируются).
-func parseSearchQuery(values url.Values, snap *catalog.Snapshot, ov i18n.Overlay) (service.SearchQuery, error) {
+func parseSearchQuery(values url.Values, snap *catalog.Snapshot) (service.SearchQuery, error) {
 	// Повторяемые параметры (набор id, словарные фильтры мультивыбора)
 	// исключены из проверки повторов; потолок набора id, положительность
 	// и дубликаты значений проверяет сервис, дубликаты канонических
@@ -155,7 +155,7 @@ func parseSearchQuery(values url.Values, snap *catalog.Snapshot, ov i18n.Overlay
 			// отвергает сервис).
 			codes := make([]string, 0, len(values[name]))
 			for _, val := range values[name] {
-				code, args, msgID, ok := canonicalizeFieldCode(name, val, snap, ov)
+				code, args, msgID, ok := canonicalizeFieldCode(name, val, snap)
 				if !ok {
 					return q, domain.NewErrorf(domain.CodeValidationFailed, msgID, args...)
 				}
@@ -163,7 +163,7 @@ func parseSearchQuery(values url.Values, snap *catalog.Snapshot, ov i18n.Overlay
 			}
 			q.Fields = append(q.Fields, service.FieldFilter{Field: name, Texts: codes})
 		case known && !numeric:
-			if code, args, msgID, ok := canonicalizeFieldCode(name, v, snap, ov); !ok {
+			if code, args, msgID, ok := canonicalizeFieldCode(name, v, snap); !ok {
 				return q, domain.NewErrorf(domain.CodeValidationFailed, msgID, args...)
 			} else {
 				q.Fields = append(q.Fields, service.FieldFilter{Field: name, Text: code})
@@ -225,37 +225,37 @@ func parseValueColumn(v string) (service.ValueColumn, bool) {
 
 // canonicalizeFieldCode канонизирует значение словарного поля разбора
 // (material, subclass, adjustment, category): код либо отображаемое
-// название (бандл либо хранимое из слоя ov) → стабильный код (словарь
-// category — коды каталога).
-// Поле base (тип записи) канонизируется как обозначение (верхний регистр,
-// нормализация дефисов и пробелов). При неудаче возвращает аргументы
-// и MsgID ошибки для ответа.
-func canonicalizeFieldCode(field, value string, snap *catalog.Snapshot, ov i18n.Overlay) (string, []any, domain.MsgID, bool) {
+// название любого из хранимых языков → стабильный код (названия — данные
+// каталога, D15). Поле base (тип записи) канонизируется как обозначение
+// (верхний регистр, нормализация дефисов и пробелов). При неудаче
+// возвращает аргументы и MsgID ошибки для ответа.
+func canonicalizeFieldCode(field, value string, snap *catalog.Snapshot) (string, []any, domain.MsgID, bool) {
 	switch field {
 	case "material":
-		if code, ok := i18n.MaterialCode(value); ok {
+		if code, ok := snap.CodeByName(catalog.NameMaterials, value, catalog.DictionaryCodes(catalog.NameMaterials)); ok {
 			return code, nil, "", true
 		}
 		return value, []any{value}, domain.MsgUnknownMaterial, false
 	case "subclass":
-		if code, ok := i18n.SubclassCode(value); ok {
+		codes := catalog.DictionaryCodes(catalog.NameSubclasses)
+		if code, ok := snap.CodeByName(catalog.NameSubclasses, value, codes); ok {
 			return code, nil, "", true
 		}
-		return value, []any{value, strings.Join(domain.SubclassCodes(), ", ")},
+		return value, []any{value, strings.Join(codes, ", ")},
 			domain.MsgUnknownSubclass, false
 	case "adjustment":
-		if code, ok := i18n.AdjustmentCode(value); ok {
+		codes := catalog.DictionaryCodes(catalog.NameAdjustments)
+		if code, ok := snap.CodeByName(catalog.NameAdjustments, value, codes); ok {
 			return code, nil, "", true
 		}
-		return value, []any{value, strings.Join(domain.AdjustmentCodes(), ", ")},
+		return value, []any{value, strings.Join(codes, ", ")},
 			domain.MsgUnknownAdjust, false
 	case "category":
-		// Хранимые названия категорий, введённых данными, канонизируются
-		// наравне с бандловыми сида (D14).
-		if code, ok := ov.CategoryCode(value, snap.CategoryCodes()); ok {
+		codes := snap.CategoryCodes()
+		if code, ok := snap.CodeByName(catalog.NameCategories, value, codes); ok {
 			return code, nil, "", true
 		}
-		return value, []any{value, strings.Join(snap.CategoryCodes(), ", ")},
+		return value, []any{value, strings.Join(codes, ", ")},
 			domain.MsgUnknownCategory, false
 	case domain.FieldBase:
 		canonical, err := domain.Canonicalize(value)

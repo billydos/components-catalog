@@ -4,7 +4,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
 	"github.com/billydos/components-catalog/internal/i18n"
 )
@@ -22,35 +21,5 @@ func TestLanguageRegistriesMirror(t *testing.T) {
 	}
 	if i18n.En != i18n.Language(domain.LanguageEn) {
 		t.Errorf("канонический язык domain %q ≠ i18n %q", domain.LanguageEn, i18n.En)
-	}
-}
-
-// Имена подразделов каталога с хранимыми названиями совпадают в catalog
-// (ключи NameKey) и i18n (ключи слоя Overlay): слой строится из снимка
-// передачей имён как строк.
-func TestNameEntitiesMirror(t *testing.T) {
-	pairs := []struct {
-		cat  catalog.NameEntity
-		i18n string
-	}{
-		{catalog.NameKinds, i18n.EntityKinds},
-		{catalog.NameSystems, i18n.EntitySystems},
-		{catalog.NameUnits, i18n.EntityUnits},
-		{catalog.NameCategories, i18n.EntityCategories},
-		{catalog.NameSourceTypes, i18n.EntitySourceTypes},
-		{catalog.NameConditions, i18n.EntityConditions},
-		{catalog.NameGroups, i18n.EntityGroups},
-		{catalog.NameParameters, i18n.EntityParameters},
-		{catalog.NameAttributes, i18n.EntityAttributes},
-		{catalog.NameRules, i18n.EntityRules},
-	}
-	for _, p := range pairs {
-		if string(p.cat) != p.i18n {
-			t.Errorf("подраздел catalog %q ≠ i18n %q", p.cat, p.i18n)
-		}
-	}
-	if catalog.NameField != "name" || catalog.SymbolField != i18n.FieldSymbol ||
-		catalog.DescriptionField != i18n.FieldDescription {
-		t.Error("поля названий разошлись между catalog и i18n")
 	}
 }

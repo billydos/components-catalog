@@ -210,6 +210,7 @@ const (
 	MsgMetaNameNoRow                  MsgID = "meta_name_no_row"
 	MsgMetaNameField                  MsgID = "meta_name_field"
 	MsgMetaNameEnumValue              MsgID = "meta_name_enum_value"
+	MsgMetaNameDictionaryCode         MsgID = "meta_name_dictionary_code"
 	MsgMetaNameLanguage               MsgID = "meta_name_language"
 	MsgMetaNameEmpty                  MsgID = "meta_name_empty"
 	MsgMetaNameEnRequired             MsgID = "meta_name_en_required"
@@ -844,6 +845,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgMetaAttrLocalizedType:              {},
 	MsgMetaNameNoRow:                      {},
 	MsgMetaNameField:                      {},
+	MsgMetaNameDictionaryCode:             {},
 	MsgMetaNameEnumValue:                  {},
 	MsgMetaNameLanguage:                   {},
 	MsgMetaNameEmpty:                      {},

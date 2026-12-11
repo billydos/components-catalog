@@ -690,10 +690,10 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		if err != nil {
 			t.Fatalf("снимок: %v", err)
 		}
-		if names := snap.NamesOf(catalog.NameAttributes, "coating", "", catalog.NameField); names["ru"] != "покрытие" {
+		if names := snap.NamesOf(catalog.DefinitionName(catalog.NameAttributes, "coating", catalog.NameField)); names["ru"] != "покрытие" {
 			t.Fatalf("названия атрибута: %v", names)
 		}
-		if names := snap.NamesOf(catalog.NameAttributes, "coating", "enamel", catalog.NameField); names["en"] != "enamel" {
+		if names := snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "enamel")); names["en"] != "enamel" {
 			t.Fatalf("названия enum-значения: %v", names)
 		}
 
@@ -1548,8 +1548,8 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		if err != nil {
 			t.Fatalf("снимок: %v", err)
 		}
-		if snap.NamesOf(catalog.NameAttributes, "coating", "lacquer", catalog.NameField) != nil ||
-			snap.NamesOf(catalog.NameAttributes, "coating", "enamel", catalog.NameField)["en"] != "enamel" {
+		if snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "lacquer")) != nil ||
+			snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "enamel"))["en"] != "enamel" {
 			t.Fatalf("названия после усечения: %+v", snap.Names)
 		}
 		if rep, err := importCatalogFile(t, app, trim, false); err != nil || rep.CatalogApplied {

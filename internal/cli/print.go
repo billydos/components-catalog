@@ -1,10 +1,10 @@
 package cli
 
 // Вывод карточки и разбора обозначения — слой вывода. Отображаемые
-// названия классов/систем/групп/параметров/атрибутов и символы единиц —
-// бандлы internal/i18n по локали команды (--lang, D9) с накладываемым
-// слоем хранимых названий каталога (names, D14); значения форматируются
-// с инженерными приставками (i18n.FormatValue, этап 8.4).
+// названия объектов каталога и символы единиц — данные снимка каталога
+// по локали команды (--lang; names, D15), словари, связанные с кодом, —
+// бандлы internal/i18n (D9); значения форматируются с инженерными
+// приставками (i18n.FormatValue, этап 8.4).
 
 import (
 	"cmp"
@@ -19,14 +19,9 @@ import (
 	"github.com/billydos/components-catalog/internal/service"
 )
 
-// fieldDisplayName — отображаемое имя поля разбора по локали.
-func fieldDisplayName(lang i18n.Language, name string) string {
-	return i18n.DesignationField(lang, name)
-}
-
 // printParsed выводит результат разбора обозначения; названия класса,
-// системы и значений словарных полей — через разрешитель (с базой —
-// включая хранимые названия, без базы — только бандлы).
+// системы и значений словарных полей — через разрешитель (без базы
+// названия каталога даёт сид в памяти).
 func printParsed(w io.Writer, nm names, p domain.ParsedDesignation) {
 	kindName, systemName := string(p.Kind), string(p.System)
 	if k := p.Kind; k.IsValid() {
@@ -38,7 +33,7 @@ func printParsed(w io.Writer, nm names, p domain.ParsedDesignation) {
 	fmt.Fprintln(w, nm.msg(domain.MsgCliParseHead,
 		p.Designation, kindName, string(p.Kind), systemName, string(p.System)))
 	for _, f := range p.Fields {
-		fmt.Fprintln(w, nm.msg(domain.MsgCliFieldLine, fieldDisplayName(nm.lang, f.Name), fieldDisplayValue(nm, f)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliFieldLine, nm.DesignationField(f.Name), fieldDisplayValue(nm, f)))
 	}
 }
 
@@ -53,7 +48,7 @@ func fieldDisplayValue(nm names, f domain.Field) string {
 		return nm.msg(domain.MsgCliDeviceValue)
 	case "material":
 		// Значение словаря материалов — стабильный код (D9); отображается
-		// названием локали, расширения без записи в бандле — кодом.
+		// названием локали из бандлов.
 		return nm.MaterialName(f.Text)
 	case "subclass":
 		return nm.SubclassName(f.Text)
@@ -80,7 +75,7 @@ func printCard(w io.Writer, lang i18n.Language, c *service.Card, snap *catalog.S
 	fmt.Fprintf(w, "%s — %s; id %d\n", c.Designation, nm.KindName(string(c.Kind)), c.ID)
 	fmt.Fprintln(w, nm.msg(domain.MsgCliSystemLine, nm.SystemName(string(c.System)), string(c.System)))
 	for _, f := range c.Fields {
-		fmt.Fprintln(w, nm.msg(domain.MsgCliFieldLine, fieldDisplayName(lang, f.Name), fieldDisplayValue(nm, f)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliFieldLine, nm.DesignationField(f.Name), fieldDisplayValue(nm, f)))
 	}
 
 	// Заголовочный блок — первая секция: разделитель нужен уже перед

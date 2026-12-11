@@ -2,92 +2,94 @@ package httpapi
 
 import (
 	"strings"
-	"sync"
 
 	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/i18n"
 	"github.com/billydos/components-catalog/internal/service"
 )
 
-// names — разрешитель отображаемых строк ответа (D9, D14): локаль запроса
-// и накладываемый слой хранимых названий каталога. Название объекта
-// каталога разрешается цепочкой хранимое → бандл → код (названия кодов
-// сида — бандлы, кодов, введённых данными, — таблица catalog_names);
-// словари, связанные с кодом (материал, подкласс, подстройка), — только
-// бандлы. Слой берётся из кэша API по снимку каталога: глобального
-// состояния нет, в одном процессе могут жить базы с разными названиями.
+// names — разрешитель отображаемых строк ответа (D9, D15): локаль запроса
+// и снимок каталога. Названия объектов каталога и словарей, связанных с
+// кодом, — данные снимка (цепочка хранимое → en → код); сообщения —
+// бандлы internal/i18n. Снимок иммутабен — разрешитель строится на запрос
+// без копирования данных.
 type names struct {
 	lang i18n.Language
-	ov   i18n.Overlay
 	snap *catalog.Snapshot
 }
 
-// newNames строит разрешитель по снимку каталога, слою его названий и
-// локали запроса.
-func newNames(snap *catalog.Snapshot, ov i18n.Overlay, lang i18n.Language) names {
-	return names{lang: lang, ov: ov, snap: snap}
+// newNames строит разрешитель по снимку каталога и локали запроса.
+func newNames(snap *catalog.Snapshot, lang i18n.Language) names {
+	return names{lang: lang, snap: snap}
 }
 
-// overlayCache — слой хранимых названий по снимку каталога: снимок
-// иммутабен и заменяется целиком, поэтому слой строится один раз на
-// снимок, а не на каждый запрос.
-type overlayCache struct {
-	mu   sync.Mutex // mu guards fields below
-	snap *catalog.Snapshot
-	ov   i18n.Overlay
+// name — название определения по цепочке «хранимое → en → код».
+func (nm names) name(entity catalog.NameEntity, code, field string) string {
+	return nm.snap.NameOrCode(catalog.DefinitionName(entity, code, field), string(nm.lang))
 }
 
-// forSnapshot возвращает слой названий снимка (строит при первом обращении).
-func (c *overlayCache) forSnapshot(snap *catalog.Snapshot) i18n.Overlay {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.snap != snap {
-		var ov i18n.Overlay
-		snap.EachName(func(entity, code, value, field, lang, text string) {
-			ov.Add(entity, code, value, field, lang, text)
-		})
-		c.snap, c.ov = snap, ov
-	}
-	return c.ov
+func (nm names) KindName(code string) string {
+	return nm.name(catalog.NameKinds, code, catalog.NameField)
+}
+func (nm names) SystemName(code string) string {
+	return nm.name(catalog.NameSystems, code, catalog.NameField)
+}
+func (nm names) UnitName(code string) string {
+	return nm.name(catalog.NameUnits, code, catalog.NameField)
+}
+func (nm names) UnitSymbol(code string) string {
+	return nm.name(catalog.NameUnits, code, catalog.SymbolField)
+}
+func (nm names) ConditionName(code string) string {
+	return nm.name(catalog.NameConditions, code, catalog.NameField)
+}
+func (nm names) GroupName(code string) string {
+	return nm.name(catalog.NameGroups, code, catalog.NameField)
+}
+func (nm names) ParameterName(code string) string {
+	return nm.name(catalog.NameParameters, code, catalog.NameField)
+}
+func (nm names) AttributeName(code string) string {
+	return nm.name(catalog.NameAttributes, code, catalog.NameField)
+}
+func (nm names) RuleDescription(code string) string {
+	return nm.name(catalog.NameRules, code, catalog.NameField)
+}
+func (nm names) CategoryName(code string) string {
+	return nm.name(catalog.NameCategories, code, catalog.NameField)
+}
+func (nm names) SourceTypeName(code string) string {
+	return nm.name(catalog.NameSourceTypes, code, catalog.NameField)
+}
+func (nm names) MaterialName(code string) string {
+	return nm.name(catalog.NameMaterials, code, catalog.NameField)
+}
+func (nm names) SubclassName(code string) string {
+	return nm.name(catalog.NameSubclasses, code, catalog.NameField)
+}
+func (nm names) AdjustmentName(code string) string {
+	return nm.name(catalog.NameAdjustments, code, catalog.NameField)
 }
 
-// overlayFor — слой хранимых названий снимка каталога (кэш по снимку).
-func (a *API) overlayFor(snap *catalog.Snapshot) i18n.Overlay {
-	return a.overlays.forSnapshot(snap)
+// SystemDescription — пояснение системы обозначений (пусто, если нет).
+func (nm names) SystemDescription(code string) string {
+	key := catalog.DefinitionName(catalog.NameSystems, code, catalog.DescriptionField)
+	return nm.snap.NameIn(key, string(nm.lang))
 }
 
-// namesFor — разрешитель отображаемых строк ответа: снимок, локаль запроса
-// и слой названий снимка.
-func (a *API) namesFor(snap *catalog.Snapshot, lang i18n.Language) names {
-	return newNames(snap, a.overlayFor(snap), lang)
-}
-
-func (nm names) KindName(code string) string          { return nm.ov.KindName(nm.lang, code) }
-func (nm names) SystemName(code string) string        { return nm.ov.SystemName(nm.lang, code) }
-func (nm names) SystemDescription(code string) string { return nm.ov.SystemDescription(nm.lang, code) }
-func (nm names) UnitName(code string) string          { return nm.ov.UnitName(nm.lang, code) }
-func (nm names) UnitSymbol(code string) string        { return nm.ov.UnitSymbol(nm.lang, code) }
-func (nm names) ConditionName(code string) string     { return nm.ov.ConditionName(nm.lang, code) }
-func (nm names) GroupName(code string) string         { return nm.ov.GroupName(nm.lang, code) }
-func (nm names) ParameterName(code string) string     { return nm.ov.ParameterName(nm.lang, code) }
-func (nm names) AttributeName(code string) string     { return nm.ov.AttributeName(nm.lang, code) }
-func (nm names) RuleDescription(code string) string   { return nm.ov.RuleDescription(nm.lang, code) }
-func (nm names) CategoryName(code string) string      { return nm.ov.CategoryName(nm.lang, code) }
-func (nm names) SourceTypeName(code string) string    { return nm.ov.SourceTypeName(nm.lang, code) }
-func (nm names) MaterialName(code string) string      { return i18n.MaterialName(nm.lang, code) }
-func (nm names) SubclassName(code string) string      { return i18n.SubclassName(nm.lang, code) }
-func (nm names) AdjustmentName(code string) string    { return i18n.AdjustmentName(nm.lang, code) }
+// ParameterValueName, AttributeValueName — названия enum-значений по
+// локали (пусто — значения-нотация без названия).
 func (nm names) ParameterValueName(p, v string) string {
-	return nm.ov.ParameterValueName(nm.lang, p, v)
+	return nm.snap.NameIn(catalog.EnumValueName(catalog.NameParameters, p, v), string(nm.lang))
 }
+
 func (nm names) AttributeValueName(a, v string) string {
-	return nm.ov.AttributeValueName(nm.lang, a, v)
+	return nm.snap.NameIn(catalog.EnumValueName(catalog.NameAttributes, a, v), string(nm.lang))
 }
 
 // valueNames — названия enum-значений параметра либо атрибута по локали
 // запроса: «значение → название», только значения с названием (значение-
-// нотация отображается кодом). Хранимые названия — слой; бандлов для
-// enum-значений нет.
+// нотация отображается кодом).
 func (nm names) valueNames(attribute bool, owner string, values []string) map[string]string {
 	var out map[string]string
 	for _, v := range values {
@@ -106,6 +108,12 @@ func (nm names) valueNames(attribute bool, owner string, values []string) map[st
 		out[v] = name
 	}
 	return out
+}
+
+// codeByName канонизирует значение словарного поля либо фильтра: точный код
+// из допустимых либо название любого из хранимых языков → код.
+func (nm names) codeByName(entity catalog.NameEntity, value string, codes []string) (string, bool) {
+	return nm.snap.CodeByName(entity, value, codes)
 }
 
 // localizable — тип атрибута допускает варианты по языкам (ltext,

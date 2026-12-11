@@ -444,10 +444,10 @@ func valueTree(v service.CardValue) value {
 // восстанавливает нулевые значения, is_active пишется всегда явно).
 // Хранимые названия (D14) пишутся у своих строк: name (symbol,
 // description) и enum_names — только для групп, у которых названия есть
-// (названия кодов сида — бандлы — в файл не попадают).
+// (на свежей базе — все коды: названия сида хранятся данными, D15).
 func catalogTree(snap *catalog.Snapshot) value {
 	cat := value{kind: kindObject}
-	ix := indexNames(snap)
+	ix := nameReader{snap: snap}
 
 	kindRows := make([]value, 0, len(snap.Kinds))
 	for _, k := range snap.Kinds {
@@ -558,28 +558,18 @@ func catalogTree(snap *catalog.Snapshot) value {
 	return cat
 }
 
-// nameIndex — хранимые названия снимка по группам (D14): ключ группы →
-// тексты по языкам.
-type nameIndex map[catalog.NameKey]catalog.Localized
-
-func indexNames(snap *catalog.Snapshot) nameIndex {
-	ix := make(nameIndex, len(snap.Names))
-	for _, r := range snap.Names {
-		key := r.Key()
-		if ix[key] == nil {
-			ix[key] = make(catalog.Localized, 2)
-		}
-		ix[key][r.Lang] = r.Text
-	}
-	return ix
+// nameReader — хранимые названия снимка по группам (D14, D15): читает
+// индекс названий снимка (NamesOf — копия «язык → текст»).
+type nameReader struct {
+	snap *catalog.Snapshot
 }
 
 // namedRow — начало строки подраздела: code и ключи названий определения
 // (name, symbol, description — только заданные), в порядке ключей чтения.
-func (ix nameIndex) namedRow(entity catalog.NameEntity, code string) []member {
+func (ix nameReader) namedRow(entity catalog.NameEntity, code string) []member {
 	members := []member{pair("code", str(code))}
 	for _, field := range nameKeys(string(entity)) {
-		if lv := ix[catalog.NameKey{Entity: entity, Code: code, Field: field}]; lv != nil {
+		if lv := ix.snap.NamesOf(catalog.DefinitionName(entity, code, field)); lv != nil {
 			members = append(members, pair(field, localizedTree(lv)))
 		}
 	}
@@ -589,10 +579,10 @@ func (ix nameIndex) namedRow(entity catalog.NameEntity, code string) []member {
 // enumNamesMember — ключ enum_names строки параметра либо атрибута:
 // значения в порядке enum_values, у которых есть названия; ok — ключ
 // пишется.
-func (ix nameIndex) enumNamesMember(entity catalog.NameEntity, code string, enums []string) (member, bool) {
+func (ix nameReader) enumNamesMember(entity catalog.NameEntity, code string, enums []string) (member, bool) {
 	var members []member
 	for _, v := range enums {
-		if lv := ix[catalog.NameKey{Entity: entity, Code: code, Value: v, Field: catalog.NameField}]; lv != nil {
+		if lv := ix.snap.NamesOf(catalog.EnumValueName(entity, code, v)); lv != nil {
 			members = append(members, pair(v, localizedTree(lv)))
 		}
 	}
@@ -612,7 +602,7 @@ func localizedTree(lv catalog.Localized) value {
 }
 
 // parameterTree — строка подраздела parameters.
-func parameterTree(p *catalog.ParameterDef, ix nameIndex) value {
+func parameterTree(p *catalog.ParameterDef, ix nameReader) value {
 	members := ix.namedRow(catalog.NameParameters, p.Code)
 	members = append(members, pair("group", str(p.Group)))
 	if p.Unit != "" {
@@ -671,7 +661,7 @@ func parameterTree(p *catalog.ParameterDef, ix nameIndex) value {
 }
 
 // attributeTree — строка подраздела attributes.
-func attributeTree(a *catalog.AttributeDef, ix nameIndex) value {
+func attributeTree(a *catalog.AttributeDef, ix nameReader) value {
 	members := ix.namedRow(catalog.NameAttributes, a.Code)
 	if a.GroupName != "" {
 		members = append(members, pair("group", str(a.GroupName)))

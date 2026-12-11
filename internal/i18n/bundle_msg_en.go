@@ -148,6 +148,7 @@ var messageFormatsEn = map[string]string{
 	"meta_kind_rule_row_missing":      "catalog: device-kind rule (%[1]s): rule row «%[2]s» is missing from section validation_rules",
 	"meta_kind_rule_unknown":          "catalog: device-kind rule (%[1]s): rule «%[2]s» does not exist",
 	"meta_kind_section_reserved":      "catalog: kind «%[1]s»: section name «%[2]s» is reserved by the fill format",
+	"meta_name_dictionary_code":       "catalog: section %[1]s: names refer to «%[2]s» that is not in the registry",
 	"meta_name_empty":                 "catalog: section %[1]s, «%[2]s»: name in language «%[3]s» cannot be empty",
 	"meta_name_en_required":           "catalog: section %[1]s: new definition «%[2]s» requires a name in English (\"name\": {\"en\": …})",
 	"meta_name_enum_value":            "catalog: «%[1]s»: name refers to enum value «%[2]s» that is not in the list",

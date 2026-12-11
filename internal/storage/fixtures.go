@@ -16,16 +16,16 @@ import (
 // (нога postgres). Срез — дословная копия ddlStatements соответствующей
 // версии на момент её выпуска: правка замороженного среза — правка
 // истории; новая версия схемы добавляется новым ключом, существующие
-// не меняются. Срезы 16 и 17 выведены из среза 15 заменой одного
-// оператора и добавлением одного (обе части сами заморожены: срез 17
+// не меняются. Срезы 16–18 выведены из предыдущих заменой одного-двух
+// операторов и добавлением одного (все части сами заморожены: срез 17
 // использует замороженный текст шага миграции 17); с живым ddlStatements
-// срезы общих констант не имеют. Nil —
-// версия не зафиксирована (CreateFixture отказывает). В производственный
-// путь не входит.
+// срезы общих констант не имеют. Nil — версия не зафиксирована
+// (CreateFixture отказывает). В производственный путь не входит.
 var ddlFixtures = map[int][]string{
 	SchemaBaseline: ddlStatementsV15,
 	16:             ddlStatementsV16(),
 	17:             ddlStatementsV17(),
+	18:             ddlStatementsV18(),
 }
 
 // replaceStatement возвращает копию среза с одним заменённым оператором —
@@ -85,6 +85,52 @@ func ddlStatementsV17() []string {
 		return nil
 	}
 	return append(slices.Clone(stmts), ddlCatalogNamesV17)
+}
+
+// ddlAttributeValuesV18, ddlVariantAttributeValuesV18 — таблицы значений
+// атрибутов версии 18 (колонка lang в PK): замороженные копии.
+const ddlAttributeValuesV18 = `CREATE TABLE IF NOT EXISTS device_attribute_values (
+    device_id      INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    attribute_code TEXT NOT NULL REFERENCES attributes(code),
+    lang           TEXT NOT NULL,
+    text_value     TEXT NULL,
+    num_value      REAL NULL,
+    bool_value     INTEGER NULL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (device_id, attribute_code, lang, sort_order),
+    CHECK (bool_value IS NULL OR bool_value IN (0, 1))
+)`
+
+const ddlVariantAttributeValuesV18 = `CREATE TABLE IF NOT EXISTS device_variant_attribute_values (
+    variant_id     INTEGER NOT NULL REFERENCES device_variants(id) ON DELETE CASCADE,
+    attribute_code TEXT NOT NULL REFERENCES attributes(code),
+    lang           TEXT NOT NULL,
+    text_value     TEXT NULL,
+    num_value      REAL NULL,
+    bool_value     INTEGER NULL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (variant_id, attribute_code, lang, sort_order),
+    CHECK (bool_value IS NULL OR bool_value IN (0, 1))
+)`
+
+// ddlStatementsV18 — DDL версии 18 (язык в ключе таблиц значений
+// атрибутов): срез версии 17 с двумя заменёнными операторами.
+func ddlStatementsV18() []string {
+	stmts := ddlStatementsV17()
+	if stmts == nil {
+		return nil
+	}
+	for _, repl := range []struct{ prefix, ddl string }{
+		{"CREATE TABLE IF NOT EXISTS device_attribute_values (", ddlAttributeValuesV18},
+		{"CREATE TABLE IF NOT EXISTS device_variant_attribute_values (", ddlVariantAttributeValuesV18},
+	} {
+		next, ok := replaceStatement(stmts, repl.prefix, repl.ddl)
+		if !ok {
+			return nil
+		}
+		stmts = next
+	}
+	return stmts
 }
 
 // ddlStatementsV15 — DDL версии 15 (инвариант D11 на уровне БД: kind_code

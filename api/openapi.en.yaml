@@ -30,19 +30,20 @@ info:
 
     Localization. The module's database is language-neutral: the code
     fields of responses (`kind`, `system`, `unit`, `parameter`,
-    `attribute`, `section`) are always canonical. Display fields
-    (`name`, `kind_name`, `system_name`, descriptions, unit names and
-    symbols in `/catalog`) are filled from the module's bundles in
-    the request language. The language is determined by the
+    `attribute`, `section`) are always canonical. Display fields are
+    filled in the request language. The language is determined by the
     `Accept-Language` header (q-values, base subtag). Supported
     languages are `en` and `ru`. The default, and the fallback for
     unsupported languages, is `en`.
 
-    Names of catalog codes introduced by fill data are stored in the
-    catalog, one row per language. A stored name wins over a bundle
-    name. A name is resolved in the following order: a stored name in
-    the request language, a stored English name, a bundle name in the
-    request language, an English bundle name, and the code itself.
+    Names of catalog objects (`name`, `kind_name`, `system_name`,
+    descriptions, unit names and symbols in `/catalog`) and the names
+    of the `material`, `subclass`, `adjustment`, and `category`
+    dictionary values are catalog data stored in the database, one row
+    per language. A name arrives with the module's starter catalog or
+    with fill data. A name is resolved in the following order: a stored
+    name in the request language, a stored English name, and the code
+    itself. Interface strings come from the module's message catalog.
 
     Reading texts of attributes of the types `ltext` and `ltext_list`
     may have several language variants. A response returns one
@@ -331,9 +332,8 @@ paths:
           canonicalized as a designation;
         - the dictionary fields (`material`, `subclass`,
           `adjustment`, `category`) accept a stable dictionary code or
-          a localized display name. The value is canonicalized.
-          For `category`, the display name may also be a name stored
-          in the catalog data, in any language.
+          a display name stored in the catalog data, in any language.
+          The value is canonicalized.
           The dictionary fields are repeatable: each value is
           canonicalized separately, the set has OR semantics, and a
           duplicate canonical code fails with `400`
@@ -953,9 +953,9 @@ paths:
         code missing from the catalog must carry an English name
         (`name.en`). Otherwise the run reports the root-level problem
         `meta_name_en_required`, the catalog is not applied, and the
-        records are validated against the current catalog. Codes of the
-        module's starter catalog are exempt: their English names are
-        shipped with the module.
+        records are validated against the current catalog. The rule
+        has no exceptions: a row of the module's starter catalog that
+        is missing from this database carries a name too.
       parameters:
         - $ref: "#/components/parameters/AcceptLanguage"
         - {name: dry_run, in: query, schema: {type: boolean, enum: [true, false], default: false}, description: "Dry run without writing to the database. The value must be exactly `true` or `false`."}
@@ -1122,12 +1122,13 @@ components:
         Value dictionaries of the designation dictionary fields
         define the contents of the multi-select filters. The
         `material`/`subclass`/`adjustment` dictionaries are constant
-        domain registries. The `category` dictionary is a catalog
-        data dictionary, extended by import. The `name` of a category
-        introduced by fill data is a name stored in the catalog; a
-        category without a name, either in the bundles or in the catalog
-        data, is displayed as its code. The value order is stable: domain
-        registries and snapshot rows.
+        domain registries. The `category` dictionary is a catalog data
+        dictionary, extended by import. Names of the dictionary values
+        are catalog data stored in the database, one row per language;
+        the names of the `material`/`subclass`/`adjustment` values
+        arrive with the module's starter catalog. A dictionary value
+        without a name in the catalog is displayed as its code. The
+        value order is stable: domain registries and snapshot rows.
       required: [material, subclass, adjustment, category]
       properties:
         material:
@@ -1327,7 +1328,8 @@ components:
         A record data source: a book, a reference book, a datasheet, a
         standard, a specification (TU), an article, or a web page.
         Bibliographic texts are not localized. The `type_name` field
-        is the localized display name of the type (`sourcetype.<code>`).
+        is the localized display name of the type: a stored catalog
+        name.
       type: object
       required: [code, title, type, type_name, authors, editors, urls]
       properties:
@@ -1448,8 +1450,8 @@ components:
         and `GET /sources/{code}` responses. The input fields of
         `POST /sources` are the same, except `type_name` — it is
         computed per the locale. Bibliographic texts are not
-        localized. Only `type_name` is localized (the
-        `sourcetype.<code>` bundle).
+        localized. Only `type_name` is localized: it is a stored name
+        of the catalog source type.
       properties:
         code:
           type: string

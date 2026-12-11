@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/billydos/components-catalog/internal/i18n"
 	"github.com/billydos/components-catalog/internal/service"
 )
 
@@ -154,8 +153,8 @@ func TestLocalizedAttributes(t *testing.T) {
 		"attribute «notes»: a list of text items is expected for language «ru»")
 }
 
-// TestCatalogStoredNames — хранимые названия каталога (D14): код,
-// введённый данными, читается с названием по локали (слой поверх бандлов);
+// TestCatalogStoredNames — хранимые названия каталога (D14, D15): код,
+// введённый данными, читается с названием по локали из данных снимка;
 // новый код без названия на en — проблема импорта; фильтр category
 // канонизируется по хранимому названию; ETag поиска учитывает
 // catalog_revision (строки поиска несут названия каталога).
@@ -190,8 +189,8 @@ func TestCatalogStoredNames(t *testing.T) {
 		t.Fatalf("отчёт без name.en: %s", body)
 	}
 
-	// /catalog — названия по локали: хранимые для введённых кодов, бандловые
-	// для кодов сида; value_names enum-значений.
+	// /catalog — названия по локали из данных снимка (сид и введённые
+	// коды); value_names enum-значений.
 	for lang, want := range map[string][2]string{
 		"en": {"thermal resistance", "automotive"},
 		"ru": {"тепловое сопротивление", "автомобильный"},
@@ -215,9 +214,13 @@ func TestCatalogStoredNames(t *testing.T) {
 		if !paramOK || !catOK {
 			t.Fatalf("названия (%s): параметр %v, категория %v", lang, paramOK, catOK)
 		}
+		seedName := map[string]string{
+			"en": "static current transfer ratio h21E",
+			"ru": "статический коэффициент передачи тока h21э",
+		}[lang]
 		for _, p := range cat.Parameters {
-			// Название кода сида — по-прежнему бандл.
-			if p.Code == "hfe" && p.Name != i18n.ParameterName(i18n.Language(lang), "hfe") {
+			// Название кода сида — данные сида в снимке.
+			if p.Code == "hfe" && p.Name != seedName {
 				t.Fatalf("название кода сида (%s): %q", lang, p.Name)
 			}
 		}

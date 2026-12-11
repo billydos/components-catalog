@@ -171,8 +171,8 @@ func (a *App) seedIfEmpty(ctx context.Context) error {
 	if n > 0 {
 		return nil
 	}
-	// Сидирование — без правила «новый код несёт name.en»: названия кодов
-	// сида живут в бандлах internal/i18n (тест полноты).
+	// Сидирование — без правила «новый код несёт name.en» (полнота
+	// названий сида закреплена тестом seed/seed_test.go).
 	if _, err := a.catalogSvc.importCatalog(ctx, seed.Catalog(), catalogImportSeed); err != nil {
 		return domain.NewErrorf(domain.CodeSeedFailed, domain.MsgSeedFailed, err.Error())
 	}

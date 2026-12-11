@@ -62,84 +62,26 @@ func TestNegotiate(t *testing.T) {
 	}
 }
 
-// Невалидная локаль не паникует: все публичные функции отображения
-// возвращают en-строку (fallback resolve к каноническому языку).
+// Невалидная локаль не паникует: публичные функции возвращают результат
+// канонического en.
 func TestInvalidLanguageFallback(t *testing.T) {
 	bad := Language("fr")
-	calls := []struct {
+	symbol := func(unit string) string { return unit }
+	cases := []struct {
 		name string
 		call func(l Language) string
 	}{
-		{"KindName", func(l Language) string { return KindName(l, "transistor") }},
-		{"SystemName", func(l Language) string { return SystemName(l, "gost") }},
-		{"SystemDescription", func(l Language) string { return SystemDescription(l, "gost") }},
-		{"UnitName", func(l Language) string { return UnitName(l, "ohm") }},
-		{"UnitSymbol", func(l Language) string { return UnitSymbol(l, "ohm") }},
-		{"ConditionName", func(l Language) string { return ConditionName(l, "temp") }},
-		{"GroupName", func(l Language) string { return GroupName(l, "limiting") }},
-		{"ParameterName", func(l Language) string { return ParameterName(l, "hfe") }},
-		{"AttributeName", func(l Language) string { return AttributeName(l, "description") }},
-		{"RuleDescription", func(l Language) string { return RuleDescription(l, "cap_dimensions_form") }},
-		{"DesignationField", func(l Language) string { return DesignationField(l, "material") }},
-		{"MaterialName", func(l Language) string { return MaterialName(l, "si") }},
-		{"SubclassName", func(l Language) string { return SubclassName(l, "bjt") }},
-		{"AdjustmentName", func(l Language) string { return AdjustmentName(l, "fixed") }},
-		{"CategoryName", func(l Language) string { return CategoryName(l, "power") }},
-		{"FormatValue", func(l Language) string { return FormatValue(l, "ohm", 4700) }},
+		{"FormatNumber", func(l Language) string { return FormatNumber(l, 1.5) }},
+		{"FormatValue", func(l Language) string { return FormatValue(l, "ohm", 4700, symbol) }},
+		{"Message", func(l Language) string { return Message(l, "internal_error", "x") }},
 	}
-	for _, c := range calls {
+	for _, c := range cases {
 		want := c.call(En)
 		if want == "" {
 			t.Fatalf("%s: пустой en-рендер — некорректный ключ теста", c.name)
 		}
 		if got := c.call(bad); got != want {
 			t.Errorf("%s(невалидная локаль) = %q; want en %q", c.name, got, want)
-		}
-	}
-}
-
-func TestResolveFallbacks(t *testing.T) {
-	// en — канонический: все ключи сидов присутствуют.
-	if got := UnitSymbol(En, "ohm"); got != "Ω" {
-		t.Errorf("UnitSymbol(en, ohm) = %q", got)
-	}
-	// ru-строка локализована.
-	if got := UnitSymbol(Ru, "ohm"); got != "Ом" {
-		t.Errorf("UnitSymbol(ru, ohm) = %q", got)
-	}
-	// Ключа нет ни в ru, ни в en — отображается сам код сущности (D9:
-	// расширения каталога данными).
-	if got := ParameterName(En, "NewParam"); got != "NewParam" {
-		t.Errorf("ParameterName(en, NewParam) = %q", got)
-	}
-	// Отсутствие строки в ru с наличием в en — fallback на en.
-	if got := resolve(Ru, "field.material", "x"); got != "материал" {
-		t.Errorf("resolve(ru, field.material) = %q", got)
-	}
-	if got := resolve(Ru, "system.gost.description", ""); got == "" {
-		t.Error("resolve(ru, system.gost.description) пуст")
-	}
-}
-
-func TestKeysMirror(t *testing.T) {
-	// ru-бандл и en-бандл покрывают одинаковые ключи (ru — полная локаль).
-	en, ru := Keys(En), Keys(Ru)
-	if len(en) == 0 {
-		t.Fatal("en-бандл пуст")
-	}
-	if len(en) != len(ru) {
-		t.Fatalf("число ключей en (%d) ≠ ru (%d)", len(en), len(ru))
-	}
-	enSet := make(map[string]bool, len(en))
-	for _, k := range en {
-		enSet[k] = true
-	}
-	for _, k := range ru {
-		if !enSet[k] {
-			t.Errorf("ключ %q есть в ru, отсутствует в en (en — канонический)", k)
-		}
-		if !HasString(Ru, k) {
-			t.Errorf("ключ %q ru-бандла с пустым значением", k)
 		}
 	}
 }

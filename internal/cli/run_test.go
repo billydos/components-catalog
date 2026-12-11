@@ -170,7 +170,7 @@ func TestParseWithoutDatabase(t *testing.T) {
 	if stdout != want {
 		t.Fatalf("вывод:\n got:  %q\n want: %q", stdout, want)
 	}
-	// --lang ru — отображаемые строки ru-бандла.
+	// --lang ru — названия из данных сида (ru).
 	stdout, _, code = run(t, "parse", "КТ315Б", "--lang", "ru")
 	if code != 0 {
 		t.Fatalf("код %d", code)

@@ -432,9 +432,9 @@ func (m *Importer) planCatalog(tree value, cur *catalog.Snapshot, rep *Report) c
 	rep.Issues = append(rep.Issues, issues...)
 	out, probs := catalog.ApplyCatalog(cur, in)
 	if len(probs) == 0 {
-		// Правило названий — то же, что в Catalog.Import (коды сида
-		// освобождены): отчёт и применение дают один вердикт.
-		probs = m.app.Services().Catalog.CheckImportNames(cur, in)
+		// Правило названий — то же, что в Catalog.Import: отчёт и
+		// применение дают один вердикт.
+		probs = catalog.CheckImportNames(cur, in)
 	}
 	for _, p := range probs {
 		iss := issuef(0, p.MsgID, p.Args...)

@@ -40,11 +40,10 @@ type Metrics interface {
 // слоем приложения (без бизнес-логики), монтируемый в роутер сайта.
 // Безопасен для одновременного использования несколькими горутинами.
 type API struct {
-	app      *service.App
-	log      *slog.Logger
-	metrics  Metrics
-	routes   []route
-	overlays overlayCache // слой хранимых названий по снимку каталога (D14)
+	app     *service.App
+	log     *slog.Logger
+	metrics Metrics
+	routes  []route
 }
 
 // New создаёт API над приложением. Приложение остаётся открытым на стороне

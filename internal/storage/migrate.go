@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/billydos/components-catalog/internal/domain"
+	"github.com/billydos/components-catalog/seed"
 )
 
 // Механизм миграций схемы — только вперёд от базовой версии
@@ -54,11 +55,11 @@ var migrations = []Migration{
 			return tx.BumpCatalogRevision(ctx)
 		}},
 
-	// Версия 17 — хранимые названия определений каталога (D14): таблица
-	// catalog_names, строка на язык. Шаг аддитивный, бэкфилла нет: названия
-	// кодов сида остаются в бандлах, названия введённых данными кодов
-	// приходят следующими импортами секции catalog. BumpCatalogRevision
-	// обязателен: меняется состав чтения снимка каталога.
+	// Версия 17 — хранимые названия определений каталога (D14, D15):
+	// таблица catalog_names, строка на язык. Шаг аддитивный, без
+	// доработки данных: названия приходят сидированием свежей базы
+	// (с версии 19 — названия всего сида) и шагом 19 для существующих баз.
+	// BumpCatalogRevision обязателен: меняется состав чтения снимка.
 	{To: 17, Desc: "каталог: таблица catalog_names (названия по языкам)",
 		DDL: []string{
 			ddlCatalogNamesV17,
@@ -89,6 +90,22 @@ var migrations = []Migration{
 				}
 			}
 			return tx.BumpDataRevision(ctx)
+		}},
+
+	// Версия 19 — названия стартового каталога переходят в данные (D15):
+	// бандлы internal/i18n названий каталога больше не содержат, поэтому
+	// существующая база получает названия сида этим шагом — для своих
+	// кодов каталога, только отсутствующие группы; локализуемые атрибуты
+	// сида получают типы ltext/ltext_list. DDL не меняет. Шаг читает сид
+	// модуля (migrate_seed.go) — единственный шаг с набором данных вне
+	// собственного текста. BumpCatalogRevision обязателен: меняется
+	// снимок каталога.
+	{To: 19, Desc: "каталог: названия сида и типы ltext — в данные",
+		Data: func(ctx context.Context, tx *Tx) error {
+			if err := seedCatalog(ctx, tx, seed.Catalog()); err != nil {
+				return err
+			}
+			return tx.BumpCatalogRevision(ctx)
 		}},
 }
 

@@ -73,7 +73,7 @@ func TestTextParameterAndNumberAttribute(t *testing.T) {
 }
 
 // Структурные проверки метасхемы: обязательные поля строк каталога
-// (названия/описания/символы — бандлы i18n, в метасхеме не проверяются — D9).
+// (названия/описания/символы — данные каталога, D15).
 func TestMetaschemaRequiredFields(t *testing.T) {
 	base := seedSnapshot(t)
 	cases := []struct {

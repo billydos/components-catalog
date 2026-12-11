@@ -219,8 +219,8 @@ func NumericDesignationField(name string) (numeric, known bool) {
 }
 
 // DesignationFieldCodes перечисляет коды реестра полей разбора в
-// стабильном порядке (для тестов полноты бандлов internal/i18n:
-// field.<код> — D9).
+// стабильном порядке (названия полей — данные сида, объект названий в
+// catalog_names — D15).
 func DesignationFieldCodes() []string {
 	out := make([]string, 0, len(textDesignationFields)+len(numericDesignationFields))
 	for code := range textDesignationFields {

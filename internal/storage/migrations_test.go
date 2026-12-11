@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
 	"github.com/billydos/components-catalog/internal/testutil"
+	"github.com/billydos/components-catalog/seed"
 )
 
 // Пин-тест реестра миграций (план 09 §9): цепочка непрерывна от
@@ -838,4 +840,192 @@ func diffLines(got, want []string) []string {
 		out = append(out, "снимки схем различаются целиком")
 	}
 	return out
+}
+
+// Шаг 19 (названия каталога — данные, D15): база версии 18 несёт каталог
+// сида, но без названий определений (бандлы упразднены). После миграции
+// база получает названия сида для своих кодов — текст в текст; хранимое
+// перекрытие не перезаписывается, названий для кодов вне базы не
+// появляется; повторная миграция ничего не меняет.
+func TestMigrationSeedsCatalogNamesSQLite(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, Config{Dialect: "sqlite", DSN: fixtureSQLiteCopy(t, 18)})
+	if err != nil {
+		t.Fatalf("open fixture copy: %v", err)
+	}
+	defer db.Close() //nolint:errcheck — тестовое соединение
+
+	before, err := db.LoadSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	definitionNames := 0
+	for _, r := range before.Names {
+		if r.Value == "" {
+			definitionNames++
+		}
+	}
+	if definitionNames != 0 {
+		t.Fatalf("фикстура версии 18 уже несёт %d названий определений", definitionNames)
+	}
+	// Хранимая группа названий параметра (перекрытие сида) — должна
+	// сохраниться целиком: единица вставки шага — отсутствующая группа.
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.exec(ctx, `
+INSERT INTO catalog_names(entity, code, value, field, lang, text_value)
+VALUES ('parameters', 'hfe', '', 'name', 'en', 'HFE (stored)'),
+       ('parameters', 'hfe', '', 'name', 'ru', 'h21э (хранимое)')`, nil); err != nil {
+		t.Fatalf("перекрытие: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	rep, err := db.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if rep.To != SchemaVersion {
+		t.Fatalf("после Migrate версия %d, ожидалась %d", rep.To, SchemaVersion)
+	}
+	snap, err := db.LoadSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	seedIn := seed.Catalog()
+	seeded := 0
+	for _, r := range seedIn.NameRows() {
+		got := snap.NamesOf(r.Key())
+		if !snap.HasNameObject(r.Key()) {
+			if got != nil {
+				t.Errorf("название для кода вне базы: %+v", r.Key())
+			}
+			continue
+		}
+		seeded++
+		want := r.Text
+		if r.Entity == catalog.NameParameters && r.Code == "hfe" && r.Field == catalog.NameField {
+			want = map[string]string{"en": "HFE (stored)", "ru": "h21э (хранимое)"}[r.Lang]
+		}
+		if got == nil || got[r.Lang] != want {
+			t.Errorf("%+v %s: %v, ожидалось %q", r.Key(), r.Lang, got, want)
+		}
+	}
+	if seeded == 0 {
+		t.Fatal("названия сида не перенесены")
+	}
+	if len(snap.Names) != seeded {
+		t.Fatalf("строк названий %d, ожидалось %d (только сид и перекрытие)", len(snap.Names), seeded)
+	}
+	if again, err := db.Migrate(ctx); err != nil || again.Steps != 0 {
+		t.Fatalf("повторный Migrate: %+v %v", again, err)
+	}
+}
+
+// Шаг 19 на базе прежнего сида: описательные атрибуты с типами text и
+// text_list получают локализуемые типы сида (ltext, ltext_list) — без
+// этого объектная форма значений на существующей базе отвергалась бы;
+// значения записей не меняются.
+func TestMigrationSeedsCatalogTypesSQLite(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, Config{Dialect: "sqlite", DSN: fixtureSQLiteCopy(t, 16)})
+	if err != nil {
+		t.Fatalf("open fixture copy: %v", err)
+	}
+	defer db.Close() //nolint:errcheck — тестовое соединение
+
+	// До миграции таблицы catalog_names ещё нет — тип читается напрямую.
+	var beforeType string
+	if err := db.queryRow(ctx,
+		`SELECT value_type FROM attributes WHERE code = 'description'`, nil).Scan(&beforeType); err != nil || beforeType != "text" {
+		t.Fatalf("фикстура версии 16: description %q (err %v)", beforeType, err)
+	}
+	if _, err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	snap, err := db.LoadSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	for code, want := range map[string]catalog.AttrType{
+		"description": catalog.AttrLText, "notes": catalog.AttrLTextList, "spec": catalog.AttrTextList,
+	} {
+		if a, ok := snap.Attribute(code); !ok || a.Type != want {
+			t.Errorf("%s: тип %s, ожидался %s", code, a.Type, want)
+		}
+	}
+	// Названия перенесены и для базы старого сида — всеми своими кодами.
+	if got := snap.NameOrCode(catalog.DefinitionName(catalog.NameAttributes, "description", catalog.NameField), "ru"); got == "description" {
+		t.Error("название атрибута description не перенесено")
+	}
+}
+
+// PostgreSQL: шаг 19 на пустом каталоге ничего не вставляет; на каталоге
+// с кодами сида переносит их названия и локализуемые типы атрибутов.
+func TestMigrationSeedsCatalogNamesPostgres(t *testing.T) {
+	dsn := testutil.PostgresDSN(t)
+	ctx := context.Background()
+	testutil.DropAllTables(t, dsn)
+
+	db, err := Open(ctx, Config{Dialect: "postgres", DSN: dsn})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close() //nolint:errcheck — тестовое соединение
+	if err := db.CreateFixture(ctx, SchemaBaseline); err != nil {
+		t.Fatalf("CreateFixture: %v", err)
+	}
+	if _, err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate пустого каталога: %v", err)
+	}
+	snap, err := db.LoadSnapshot(ctx)
+	if err != nil || len(snap.Names) != 0 {
+		t.Fatalf("пустой каталог: названий %d (err %v)", len(snap.Names), err)
+	}
+
+	testutil.DropAllTables(t, dsn)
+	if err := db.CreateFixture(ctx, SchemaBaseline); err != nil {
+		t.Fatalf("CreateFixture: %v", err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.exec(ctx, `INSERT INTO kinds(code) VALUES ('transistor')`, nil); err != nil {
+		t.Fatalf("kinds: %v", err)
+	}
+	if _, err := tx.exec(ctx, `INSERT INTO units(code) VALUES ('V')`, nil); err != nil {
+		t.Fatalf("units: %v", err)
+	}
+	if _, err := tx.exec(ctx,
+		`INSERT INTO attributes(code, value_type, sort_order) VALUES ('description', 'text', 10)`, nil); err != nil {
+		t.Fatalf("attributes: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if _, err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	snap, err = db.LoadSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	if got := snap.NameOrCode(catalog.DefinitionName(catalog.NameKinds, "transistor", catalog.NameField), "ru"); got != "транзисторы" {
+		t.Errorf("название класса: %q", got)
+	}
+	if got := snap.NameOrCode(catalog.DefinitionName(catalog.NameUnits, "V", catalog.SymbolField), "ru"); got != "В" {
+		t.Errorf("символ единицы: %q", got)
+	}
+	if a, ok := snap.Attribute("description"); !ok || a.Type != catalog.AttrLText {
+		t.Errorf("description: %+v", a)
+	}
+	// 3 объекта каталога: класс (2 языка), единица (имя и символ × 2),
+	// атрибут (2) — и словари, связанные с кодом (48 групп × 2 языка).
+	if len(snap.Names) != 8+96 {
+		t.Errorf("строк названий %d, ожидалось 104: %+v", len(snap.Names), snap.Names)
+	}
 }

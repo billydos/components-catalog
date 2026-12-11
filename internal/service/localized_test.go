@@ -39,7 +39,7 @@ func suiteCatalogEnumNames(t *testing.T, factory configFactory) {
 		t.Fatalf("введение: changed=%v err=%v", changed, err)
 	}
 	snap, err := cat.Snapshot(ctx)
-	if err != nil || snap.NamesOf(catalog.NameAttributes, "coating", "lacquer", catalog.NameField)["ru"] != "лак" {
+	if err != nil || snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "lacquer"))["ru"] != "лак" {
 		t.Fatalf("названия после введения: %v", err)
 	}
 	// Усечение списка одним шагом.
@@ -51,11 +51,11 @@ func suiteCatalogEnumNames(t *testing.T, factory configFactory) {
 	if err != nil {
 		t.Fatalf("снимок: %v", err)
 	}
-	if snap.NamesOf(catalog.NameAttributes, "coating", "lacquer", catalog.NameField) != nil {
+	if snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "lacquer")) != nil {
 		t.Error("название выбывшего enum-значения осталось в хранилище")
 	}
-	if snap.NamesOf(catalog.NameAttributes, "coating", "enamel", catalog.NameField)["ru"] != "эмаль" ||
-		snap.NamesOf(catalog.NameAttributes, "coating", "", catalog.NameField)["ru"] != "покрытие" {
+	if snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "enamel"))["ru"] != "эмаль" ||
+		snap.NamesOf(catalog.DefinitionName(catalog.NameAttributes, "coating", catalog.NameField))["ru"] != "покрытие" {
 		t.Error("усечение сбросило названия сохранившихся значений")
 	}
 	if changed, err = cat.Import(ctx, catalog.Input{Attributes: []catalog.AttributeDef{coating("enamel")}}); err != nil || changed {
@@ -77,33 +77,44 @@ func suiteCatalogEnumNames(t *testing.T, factory configFactory) {
 	}
 }
 
-// Правило названий освобождает коды сида модуля (их английские названия —
-// в бандлах): каталог «старой базы», где кода ещё нет, обновляется строкой
-// без name.en; код не из сида — только с названием.
-func TestCatalogImportNamesSeedExempt(t *testing.T) {
+// Названия стартового каталога — данные (D15): пустая база при открытии
+// получает названия всех кодов сида на обоих языках (бандлов названий
+// каталога нет); правило импорта освобождений не знает — код, которого
+// нет в снимке, вводится только с name.en, даже если это код сида.
+func TestSeedNamesStored(t *testing.T) {
 	ctx := context.Background()
 	app := openSuiteApp(t, memoryConfig)
 	snap, err := app.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("снимок: %v", err)
 	}
-	hfe, ok := snap.Parameter("hfe")
-	if !ok {
-		t.Fatal("hfe отсутствует в сиде")
+	seedSnap, err := SeedSnapshot()
+	if err != nil {
+		t.Fatalf("снимок сида: %v", err)
 	}
+	if len(seedSnap.Names) == 0 {
+		t.Fatal("сид без названий определений")
+	}
+	for _, r := range seedSnap.Names {
+		if got := snap.NamesOf(r.Key()); got == nil || got[r.Lang] != r.Text {
+			t.Errorf("%+v %s: название сида не перенесено: %v", r.Key(), r.Lang, got)
+		}
+	}
+	if len(snap.Names) != len(seedSnap.Names) {
+		t.Errorf("строк названий %d, в сиде %d", len(snap.Names), len(seedSnap.Names))
+	}
+	// Импорт строки сида без названия в базу, где кода нет, отвергается.
 	old := snap.Clone()
-	old.Parameters = slices.DeleteFunc(old.Parameters, func(p catalog.ParameterDef) bool {
-		return p.Code == "hfe"
-	})
-	if probs := app.Services().Catalog.CheckImportNames(old, catalog.Input{
-		Parameters: []catalog.ParameterDef{*hfe},
-	}); len(probs) != 0 {
+	old.Kinds = slices.DeleteFunc(old.Kinds, func(k catalog.KindDef) bool { return k.Code == domain.KindRelay })
+	relay := catalog.Input{Kinds: []catalog.KindDef{{Code: domain.KindRelay}}}
+	if probs := catalog.CheckImportNames(old, relay); len(probs) != 1 || probs[0].MsgID != domain.MsgMetaNameEnRequired {
 		t.Fatalf("код сида без name.en: %v", probs)
 	}
-	if probs := app.Services().Catalog.CheckImportNames(old, catalog.Input{
-		Parameters: []catalog.ParameterDef{*hfe, {Code: "hfe_bias", Group: "electrical", ValueType: catalog.ValueRange}},
-	}); len(probs) != 1 || probs[0].Args[1] != "hfe_bias" {
-		t.Fatalf("правило для кода не из сида: %v", probs)
+	relay.Names = map[catalog.NameKey]catalog.Localized{
+		{Entity: catalog.NameKinds, Code: string(domain.KindRelay), Field: catalog.NameField}: {"en": "relay"},
+	}
+	if probs := catalog.CheckImportNames(old, relay); len(probs) != 0 {
+		t.Fatalf("код сида с name.en: %v", probs)
 	}
 }
 
