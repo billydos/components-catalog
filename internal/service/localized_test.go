@@ -1,0 +1,302 @@
+package service
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/billydos/components-catalog/internal/catalog"
+	"github.com/billydos/components-catalog/internal/domain"
+)
+
+// suiteCatalogEnumNames — хранимые названия enum-значений по сервисному
+// пути: ввод с названиями, усечение списка одним шагом (название выбывшего
+// значения уходит из хранилища), идемпотентность; код не из сида без
+// name.en не вводится.
+func suiteCatalogEnumNames(t *testing.T, factory configFactory) {
+	ctx := context.Background()
+	app := openSuiteApp(t, factory)
+	cat := app.Services().Catalog
+	coating := func(values ...string) catalog.AttributeDef {
+		return catalog.AttributeDef{
+			Code: "coating", Type: catalog.AttrEnum, Kinds: []domain.Kind{domain.KindResistor},
+			EnumValues: values, Active: true,
+		}
+	}
+	nameKey := catalog.NameKey{Entity: catalog.NameAttributes, Code: "coating", Field: catalog.NameField}
+	lacquer := catalog.NameKey{Entity: catalog.NameAttributes, Code: "coating", Value: "lacquer", Field: catalog.NameField}
+	enamel := catalog.NameKey{Entity: catalog.NameAttributes, Code: "coating", Value: "enamel", Field: catalog.NameField}
+
+	changed, err := cat.Import(ctx, catalog.Input{
+		Attributes: []catalog.AttributeDef{coating("lacquer", "enamel")},
+		Names: map[catalog.NameKey]catalog.Localized{
+			nameKey: {"en": "coating", "ru": "покрытие"},
+			lacquer: {"en": "lacquer", "ru": "лак"},
+			enamel:  {"en": "enamel", "ru": "эмаль"},
+		},
+	})
+	if err != nil || !changed {
+		t.Fatalf("введение: changed=%v err=%v", changed, err)
+	}
+	snap, err := cat.Snapshot(ctx)
+	if err != nil || snap.NamesOf(catalog.NameAttributes, "coating", "lacquer", catalog.NameField)["ru"] != "лак" {
+		t.Fatalf("названия после введения: %v", err)
+	}
+	// Усечение списка одним шагом.
+	changed, err = cat.Import(ctx, catalog.Input{Attributes: []catalog.AttributeDef{coating("enamel")}})
+	if err != nil || !changed {
+		t.Fatalf("усечение: changed=%v err=%v", changed, err)
+	}
+	snap, err = cat.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("снимок: %v", err)
+	}
+	if snap.NamesOf(catalog.NameAttributes, "coating", "lacquer", catalog.NameField) != nil {
+		t.Error("название выбывшего enum-значения осталось в хранилище")
+	}
+	if snap.NamesOf(catalog.NameAttributes, "coating", "enamel", catalog.NameField)["ru"] != "эмаль" ||
+		snap.NamesOf(catalog.NameAttributes, "coating", "", catalog.NameField)["ru"] != "покрытие" {
+		t.Error("усечение сбросило названия сохранившихся значений")
+	}
+	if changed, err = cat.Import(ctx, catalog.Input{Attributes: []catalog.AttributeDef{coating("enamel")}}); err != nil || changed {
+		t.Fatalf("повторное усечение: changed=%v err=%v", changed, err)
+	}
+	// Код не из сида без name.en не вводится.
+	_, err = cat.Import(ctx, catalog.Input{
+		Attributes: []catalog.AttributeDef{{Code: "finish", Type: catalog.AttrText, Active: true}},
+	})
+	if de, ok := domain.AsError(err); !ok || de.MsgID != domain.MsgMetaNameEnRequired {
+		t.Fatalf("новый код без name.en: %v", err)
+	}
+	// Смена типа локализуемого атрибута на нелокализуемый запрещена.
+	_, err = cat.Import(ctx, catalog.Input{Attributes: []catalog.AttributeDef{
+		{Code: "description", Type: catalog.AttrText, Active: true, SortOrder: 10},
+	}})
+	if de, ok := domain.AsError(err); !ok || de.MsgID != domain.MsgMetaAttrLocalizedType {
+		t.Fatalf("смена ltext → text: %v", err)
+	}
+}
+
+// Правило названий освобождает коды сида модуля (их английские названия —
+// в бандлах): каталог «старой базы», где кода ещё нет, обновляется строкой
+// без name.en; код не из сида — только с названием.
+func TestCatalogImportNamesSeedExempt(t *testing.T) {
+	ctx := context.Background()
+	app := openSuiteApp(t, memoryConfig)
+	snap, err := app.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("снимок: %v", err)
+	}
+	hfe, ok := snap.Parameter("hfe")
+	if !ok {
+		t.Fatal("hfe отсутствует в сиде")
+	}
+	old := snap.Clone()
+	old.Parameters = slices.DeleteFunc(old.Parameters, func(p catalog.ParameterDef) bool {
+		return p.Code == "hfe"
+	})
+	if probs := app.Services().Catalog.CheckImportNames(old, catalog.Input{
+		Parameters: []catalog.ParameterDef{*hfe},
+	}); len(probs) != 0 {
+		t.Fatalf("код сида без name.en: %v", probs)
+	}
+	if probs := app.Services().Catalog.CheckImportNames(old, catalog.Input{
+		Parameters: []catalog.ParameterDef{*hfe, {Code: "hfe_bias", Group: "electrical", ValueType: catalog.ValueRange}},
+	}); len(probs) != 1 || probs[0].Args[1] != "hfe_bias" {
+		t.Fatalf("правило для кода не из сида: %v", probs)
+	}
+}
+
+// suiteLocalizedAttributes — локализуемые атрибуты (D14): значение без
+// языка (простая строка — файлы прежнего формата) и варианты по языкам;
+// карточка отдаёт варианты по языкам (запись и исполнение); повторный
+// upsert с иным порядком языков — Skipped; замена простой формой снимает
+// варианты; фильтр атрибута совпадает с текстом любого языка; колонка
+// поиска отдаёт варианты по языкам; нарушения формы — дословные сообщения.
+func suiteLocalizedAttributes(t *testing.T, factory configFactory) {
+	ctx := context.Background()
+	app := openSuiteApp(t, factory)
+	svc := app.Services().Devices
+
+	attrOf := func(attributes []CardAttribute, code string) CardAttribute {
+		t.Helper()
+		for _, a := range attributes {
+			if a.Code == code {
+				return a
+			}
+		}
+		t.Fatalf("атрибут %s отсутствует", code)
+		return CardAttribute{}
+	}
+	base := []catalog.AttributeValue{
+		attrText("structure", "pnp"),
+		attrText("description", "низкочастотный"),
+		attrTexts("notes", "заметка один", "заметка два"),
+	}
+	plain := DeviceInput{
+		Name:       "МП39",
+		System:     domain.SystemOther,
+		Kind:       domain.KindTransistor,
+		Attributes: base,
+		Sections: []SectionInput{
+			section("parameters", pvRange("hfe", 20, 50, cond("Vce", 5), cond("Ic", 5))),
+			section("ratings", pvExact("VceoMax", 15), pvExact("PcMax", 150)),
+		},
+	}
+	if out := mustUpsert(t, svc, plain); out != OutcomeAdded {
+		t.Fatalf("исход: %s, ожидался Added", out)
+	}
+	card, ok, err := svc.Get(ctx, "transistor", "МП39")
+	if err != nil || !ok {
+		t.Fatalf("get: ok=%v err=%v", ok, err)
+	}
+	if a := attrOf(card.Attributes, "description"); a.Text == nil || *a.Text != "низкочастотный" || a.Localized != nil {
+		t.Fatalf("простая форма: %+v", a)
+	}
+
+	// Варианты по языкам: длины списков по языкам не связаны.
+	localized := plain
+	localized.Attributes = []catalog.AttributeValue{
+		attrText("structure", "pnp"),
+		{Attribute: "description", Localized: []catalog.LocalizedText{
+			{Lang: "ru", Text: ptr("низкочастотный")},
+			{Lang: "en", Text: ptr("low-frequency")},
+		}},
+		{Attribute: "notes", Localized: []catalog.LocalizedText{
+			{Lang: "ru", Texts: []string{"заметка один", "заметка два"}},
+			{Lang: "en", Texts: []string{"note one"}},
+		}},
+	}
+	if out := mustUpsert(t, svc, localized); out != OutcomeUpdatedExisting {
+		t.Fatalf("исход: %s, ожидался Updated", out)
+	}
+	card, ok, err = svc.Get(ctx, "transistor", "МП39")
+	if err != nil || !ok {
+		t.Fatalf("get: ok=%v err=%v", ok, err)
+	}
+	if a := attrOf(card.Attributes, "description"); a.Text != nil || len(a.Localized) != 2 ||
+		a.Localized[0].Lang != "en" || *a.Localized[0].Text != "low-frequency" ||
+		a.Localized[1].Lang != "ru" || *a.Localized[1].Text != "низкочастотный" {
+		t.Fatalf("варианты description: %+v", a)
+	}
+	if a := attrOf(card.Attributes, "notes"); len(a.Localized) != 2 ||
+		!slices.Equal(a.Localized[0].Texts, []string{"note one"}) ||
+		!slices.Equal(a.Localized[1].Texts, []string{"заметка один", "заметка два"}) {
+		t.Fatalf("варианты notes: %+v", a)
+	}
+
+	// Порядок языков во входе значимостью не обладает — Skipped.
+	permuted := localized
+	permuted.Attributes = slices.Clone(localized.Attributes)
+	permuted.Attributes[1].Localized = []catalog.LocalizedText{
+		{Lang: "en", Text: ptr("low-frequency")},
+		{Lang: "ru", Text: ptr("низкочастотный")},
+	}
+	if out := mustUpsert(t, svc, permuted); out != OutcomeSkipped {
+		t.Fatalf("исход при ином порядке языков: %s, ожидался Skipped", out)
+	}
+
+	// Фильтр атрибута совпадает с текстом любого языка.
+	total := func(attribute, text string) int {
+		t.Helper()
+		page, err := svc.Search(ctx, SearchQuery{
+			Kind:       domain.KindTransistor,
+			Attributes: []AttributeFilter{{Attribute: attribute, Text: text}},
+		})
+		if err != nil {
+			t.Fatalf("фильтр %s=%q: %v", attribute, text, err)
+		}
+		return page.Total
+	}
+	for _, c := range []struct{ attribute, text string }{
+		{"description", "low-frequency"}, {"description", "низкочастотный"},
+		{"notes", "note one"}, {"notes", "заметка два"},
+	} {
+		if n := total(c.attribute, c.text); n != 1 {
+			t.Errorf("фильтр %s=%q: total %d, ожидался 1", c.attribute, c.text, n)
+		}
+	}
+	for _, c := range []struct{ attribute, text string }{
+		{"description", "high-frequency"}, {"notes", "note two"},
+	} {
+		if n := total(c.attribute, c.text); n != 0 {
+			t.Errorf("фильтр %s=%q: total %d, ожидался 0", c.attribute, c.text, n)
+		}
+	}
+
+	// Колонка поиска — варианты по языкам (списки одной строкой на язык).
+	page, err := svc.Search(ctx, SearchQuery{
+		Kind:   domain.KindTransistor,
+		Values: []ValueColumn{{Code: "description", Attr: true}, {Code: "notes", Attr: true}},
+	})
+	if err != nil || page.Total != 1 || len(page.Items[0].Values) != 2 {
+		t.Fatalf("колонки значений: %+v %v", page, err)
+	}
+	if v := page.Items[0].Values[0].Value; v.Text != nil || len(v.Localized) != 2 ||
+		*v.Localized[0].Text != "low-frequency" || *v.Localized[1].Text != "низкочастотный" {
+		t.Fatalf("колонка description: %+v", v)
+	}
+	if v := page.Items[0].Values[1].Value; v.Text != nil || len(v.Localized) != 2 ||
+		*v.Localized[0].Text != "note one" || *v.Localized[1].Text != "заметка один; заметка два" {
+		t.Fatalf("колонка notes: %+v", v)
+	}
+
+	// Атрибут исполнения с вариантами по языкам читается карточкой.
+	caseRu, caseEn := "прямоугольный керамический корпус", "rectangular ceramic case"
+	mustUpsert(t, svc, DeviceInput{
+		Name:       "К50-35",
+		Attributes: []catalog.AttributeValue{{Attribute: "polarized", Bool: ptr(true)}},
+		Variants: &[]VariantInput{{
+			Label: "25 В",
+			Sections: []SectionInput{
+				section("parameters", pvExact("Vnom", 25), pvRange("Cnom", 47000000, 470000000)),
+			},
+			Attributes: []catalog.AttributeValue{{Attribute: "package", Localized: []catalog.LocalizedText{
+				{Lang: "en", Text: ptr(caseEn)},
+				{Lang: "ru", Text: ptr(caseRu)},
+			}}},
+		}},
+	})
+	card, ok, err = svc.Get(ctx, "capacitor", "К50-35")
+	if err != nil || !ok || len(card.Variants) != 1 {
+		t.Fatalf("К50-35: ok=%v err=%v вариантов %d", ok, err, len(card.Variants))
+	}
+	if a := attrOf(card.Variants[0].Attributes, "package"); len(a.Localized) != 2 ||
+		*a.Localized[0].Text != caseEn || *a.Localized[1].Text != caseRu {
+		t.Fatalf("варианты атрибута исполнения: %+v", a)
+	}
+
+	// Замена простой формой снимает варианты.
+	if out := mustUpsert(t, svc, plain); out != OutcomeUpdatedExisting {
+		t.Fatalf("исход: %s, ожидался Updated", out)
+	}
+	card, _, _ = svc.Get(ctx, "transistor", "МП39")
+	if a := attrOf(card.Attributes, "description"); a.Localized != nil || *a.Text != "низкочастотный" {
+		t.Fatalf("после замены простой формой: %+v", a)
+	}
+
+	// Нарушения формы — дословные сообщения движка.
+	for _, c := range []struct {
+		name string
+		av   catalog.AttributeValue
+		want string
+	}{
+		{"обе формы сразу", catalog.AttributeValue{Attribute: "description", Text: ptr("x"),
+			Localized: []catalog.LocalizedText{{Lang: "ru", Text: ptr("y")}}},
+			domain.Msgf(domain.MsgEngineAttrLocalizedExpected, "description")},
+		{"неизвестный язык", catalog.AttributeValue{Attribute: "description",
+			Localized: []catalog.LocalizedText{{Lang: "de", Text: ptr("x")}}},
+			domain.Msgf(domain.MsgEngineAttrLangUnknown, "description", "de")},
+		{"повтор языка", catalog.AttributeValue{Attribute: "description", Localized: []catalog.LocalizedText{
+			{Lang: "ru", Text: ptr("x")}, {Lang: "ru", Text: ptr("y")},
+		}}, domain.Msgf(domain.MsgEngineAttrLangDuplicate, "description", "ru")},
+		{"текст вместо списка", catalog.AttributeValue{Attribute: "notes",
+			Localized: []catalog.LocalizedText{{Lang: "ru", Text: ptr("x")}}},
+			domain.Msgf(domain.MsgEngineAttrLangTextsExpected, "notes", "ru")},
+	} {
+		bad := plain
+		bad.Attributes = []catalog.AttributeValue{attrText("structure", "pnp"), c.av}
+		_, err := svc.Upsert(ctx, bad)
+		wantDomainError(t, err, domain.CodeValidationFailed, c.want)
+	}
+}

@@ -421,7 +421,9 @@ type catalogPlan struct {
 // записи в БД. read — снимок для чтения записей: при проблемах формы
 // либо метасхемы — текущий (каталог не будет применён, записи получат
 // собственные проблемы — полный список за прогон), иначе — гипотетический
-// (расширения каталога видимы проверке записей).
+// (расширения каталога видимы проверке записей). Правило импорта (D14):
+// новый код без названия на en — проблема корневого уровня, применение
+// отключается (то же правило повторяет Catalog.Import).
 func (m *Importer) planCatalog(tree value, cur *catalog.Snapshot, rep *Report) catalogPlan {
 	if tree.kind == kindNull {
 		return catalogPlan{read: cur}
@@ -429,6 +431,11 @@ func (m *Importer) planCatalog(tree value, cur *catalog.Snapshot, rep *Report) c
 	in, issues := ReadCatalogSection(tree)
 	rep.Issues = append(rep.Issues, issues...)
 	out, probs := catalog.ApplyCatalog(cur, in)
+	if len(probs) == 0 {
+		// Правило названий — то же, что в Catalog.Import (коды сида
+		// освобождены): отчёт и применение дают один вердикт.
+		probs = m.app.Services().Catalog.CheckImportNames(cur, in)
+	}
 	for _, p := range probs {
 		iss := issuef(0, p.MsgID, p.Args...)
 		iss.Code = p.Code

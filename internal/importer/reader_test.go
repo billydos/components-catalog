@@ -216,8 +216,11 @@ func TestReadDocumentVariantAttrErrors(t *testing.T) {
 	}{
 		{"не-объект", `5`,
 			`record «К50-35»: variant no. 1: "attributes" must be an object of «attribute code: value»`},
-		{"значение не по типу", `{"polarized": {"v": 1}}`,
-			`record «К50-35»: variant no. 1: attribute «polarized»: a string, number, boolean, array of strings or null is expected`},
+		// Значение по языкам (D14): элемент языка — строка либо массив строк.
+		{"элемент языка не по форме", `{"polarized": {"v": 1}}`,
+			`record «К50-35»: variant no. 1: attribute «polarized», language «v»: a non-empty string or an array of strings is expected`},
+		{"пустой объект по языкам", `{"package": {}}`,
+			`record «К50-35»: variant no. 1: attribute «package»: at least one language is expected`},
 		{"элементы массива не строки", `{"notes": ["a", 5]}`,
 			`record «К50-35»: variant no. 1: attribute «notes»: array items must be strings`},
 		{"непредставимое число", `{"yearFrom": 1e999}`,
@@ -664,7 +667,7 @@ func TestReadCatalogSectionUnknownField(t *testing.T) {
 	if len(issues) != 1 {
 		t.Fatalf("проблем: %d", len(issues))
 	}
-	want := "catalog: section units, «kV»: unknown field «simbol» (allowed: code)"
+	want := "catalog: section units, «kV»: unknown field «simbol» (allowed: code, name, symbol)"
 	if issues[0].String() != want {
 		t.Fatalf("текст: %q", issues[0].String())
 	}

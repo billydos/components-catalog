@@ -7,7 +7,9 @@ import (
 // Input — каталог для применения: секция catalog файла наполнения либо
 // сиды (seed/). Применяется поверх существующего снимка upsert'ом по коду
 // (docs/plan/02-database.md §5.4) через ApplyCatalog; разделы опциональны —
-// заданные применяются, отсутствующие не трогают.
+// заданные применяются, отсутствующие не трогают. Names — хранимые
+// названия строк разделов (D14): группа (NameKey) → тексты по языкам;
+// группы строк входа, отсутствующие в карте, сохраняются из снимка.
 type Input struct {
 	Kinds       []KindDef
 	Systems     []SystemDef
@@ -21,6 +23,7 @@ type Input struct {
 	Attributes  []AttributeDef
 	Rules       []RuleDef
 	KindRules   []KindRuleRef
+	Names       map[NameKey]Localized
 }
 
 // Device — запись наполнения для валидации движком: класс, система
@@ -39,13 +42,17 @@ type Device struct {
 	Variants   []Variant
 }
 
-// AttributeValue — значение атрибута: ровно одно из Text/Texts/Num/Bool
-// задано по типу атрибута каталога (Texts — список заметок для text_list,
-// порядок элементов значим: задаёт sort_order строк хранилища).
+// AttributeValue — значение атрибута: ровно одно из Text/Texts/Num/Bool/
+// Localized задано по типу атрибута каталога (Texts — список заметок для
+// text_list, порядок элементов значим: задаёт sort_order строк
+// хранилища). Localized — варианты локализуемого атрибута по языкам
+// (ltext, ltext_list); простая форма (Text/Texts) для тех же типов —
+// значение без объявленного языка.
 type AttributeValue struct {
 	Attribute string
 	Text      *string
 	Texts     []string
+	Localized []LocalizedText
 	Num       *float64
 	Bool      *bool
 }

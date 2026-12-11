@@ -43,14 +43,25 @@ func fieldsToJSON(fields []domain.Field) []fieldJSON {
 }
 
 // cardAttrJSON — значение атрибута карточки (texts — список заметок
-// атрибута типа text_list).
+// атрибута типа text_list либо ltext_list). Локализуемые атрибуты (ltext,
+// ltext_list, D14): text/texts — вариант по локали запроса (запрошенный
+// язык → en → первый доступный), lang — язык фактически отданного текста
+// (заданный при вводе либо определённый по алфавиту для значения без
+// языка; отсутствует, если язык не определён либо атрибут не
+// локализуемый), text_langs — все варианты: «код языка → строка» (ltext)
+// либо «код языка → массив строк» (ltext_list). value_name — название
+// enum-значения по локали (text остаётся кодом значения; поле только у
+// значений с названием).
 type cardAttrJSON struct {
-	Code  string   `json:"code"`
-	Name  string   `json:"name"`
-	Text  *string  `json:"text,omitempty"`
-	Texts []string `json:"texts,omitempty"`
-	Num   *float64 `json:"num,omitempty"`
-	Bool  *bool    `json:"bool,omitempty"`
+	Code      string         `json:"code"`
+	Name      string         `json:"name"`
+	Text      *string        `json:"text,omitempty"`
+	Texts     []string       `json:"texts,omitempty"`
+	Lang      string         `json:"lang,omitempty"`
+	TextLangs map[string]any `json:"text_langs,omitempty"`
+	ValueName string         `json:"value_name,omitempty"`
+	Num       *float64       `json:"num,omitempty"`
+	Bool      *bool          `json:"bool,omitempty"`
 }
 
 // conditionJSON — условие измерения значения.
@@ -59,7 +70,9 @@ type conditionJSON struct {
 	Value     float64 `json:"value"`
 }
 
-// cardValueJSON — значение параметра с условиями.
+// cardValueJSON — значение параметра с условиями; в колонках значений
+// поиска — также атрибут (parameter — код атрибута). lang — язык текста
+// локализуемого атрибута (как cardAttrJSON.lang).
 type cardValueJSON struct {
 	Parameter  string          `json:"parameter"`
 	Name       string          `json:"name"`
@@ -68,6 +81,7 @@ type cardValueJSON struct {
 	Min        *float64        `json:"min,omitempty"`
 	Max        *float64        `json:"max,omitempty"`
 	Text       *string         `json:"text,omitempty"`
+	Lang       string          `json:"lang,omitempty"`
 	Conditions []conditionJSON `json:"conditions,omitempty"`
 }
 
@@ -152,9 +166,9 @@ type cardSourceJSON struct {
 
 // cardSourceToJSON — источник карточки: общее wire-представление
 // реестра плюс заметка места (type_name — по локали запроса).
-func cardSourceToJSON(lang i18n.Language, src service.CardSource) cardSourceJSON {
+func cardSourceToJSON(nm names, src service.CardSource) cardSourceJSON {
 	return cardSourceJSON{
-		sourceJSON: sourceToJSON(lang, service.SourceInput{
+		sourceJSON: sourceToJSON(nm, service.SourceInput{
 			Code: src.Code, Title: src.Title, Type: src.Type,
 			Year: src.Year, Publisher: src.Publisher, Edition: src.Edition,
 			ISBN: src.ISBN, Authors: src.Authors, Editors: src.Editors,
@@ -181,10 +195,10 @@ type sourceJSON struct {
 	URLs      []string `json:"urls"`
 }
 
-func sourceToJSON(lang i18n.Language, s service.SourceInput) sourceJSON {
+func sourceToJSON(nm names, s service.SourceInput) sourceJSON {
 	return sourceJSON{
 		Code: s.Code, Title: s.Title, Type: s.Type,
-		TypeName: i18n.SourceTypeName(lang, s.Type),
+		TypeName: nm.SourceTypeName(s.Type),
 		Authors:  nonNilStrings(s.Authors), Editors: nonNilStrings(s.Editors),
 		Year: s.Year, Publisher: s.Publisher, Edition: s.Edition, ISBN: s.ISBN,
 		URLs: nonNilStrings(s.URLs),
@@ -200,13 +214,13 @@ type sourcesPageJSON struct {
 	Offset int          `json:"offset"`
 }
 
-func sourcesPageToJSON(lang i18n.Language, p service.SourcesPage) sourcesPageJSON {
+func sourcesPageToJSON(nm names, p service.SourcesPage) sourcesPageJSON {
 	out := sourcesPageJSON{
 		Items: make([]sourceJSON, 0, len(p.Items)),
 		Total: p.Total, Limit: p.Limit, Offset: p.Offset,
 	}
 	for _, s := range p.Items {
-		out.Items = append(out.Items, sourceToJSON(lang, s))
+		out.Items = append(out.Items, sourceToJSON(nm, s))
 	}
 	return out
 }
@@ -237,13 +251,13 @@ type cardJSON struct {
 	Sources       []cardSourceJSON   `json:"sources"`
 }
 
-func cardToJSON(lang i18n.Language, c *service.Card) cardJSON {
+func cardToJSON(nm names, c *service.Card) cardJSON {
 	out := cardJSON{
 		ID:            c.ID,
 		Kind:          string(c.Kind),
-		KindName:      i18n.KindName(lang, string(c.Kind)),
+		KindName:      nm.KindName(string(c.Kind)),
 		System:        string(c.System),
-		SystemName:    i18n.SystemName(lang, string(c.System)),
+		SystemName:    nm.SystemName(string(c.System)),
 		Designation:   c.Designation,
 		Fields:        fieldsToJSON(c.Fields),
 		Attributes:    make([]cardAttrJSON, 0, len(c.Attributes)),
@@ -254,13 +268,13 @@ func cardToJSON(lang i18n.Language, c *service.Card) cardJSON {
 		Synonyms:      make([]synonymJSON, 0, len(c.Synonyms)),
 		Sources:       make([]cardSourceJSON, 0, len(c.Sources)),
 	}
-	out.Attributes = cardAttrsToJSON(lang, c.Attributes)
-	out.Groups = groupsToJSON(lang, c.Groups)
+	out.Attributes = cardAttrsToJSON(nm, c.Attributes)
+	out.Groups = groupsToJSON(nm, c.Groups)
 	for _, v := range c.Variants {
 		out.Variants = append(out.Variants, cardVariantJSON{
 			Label:      v.Label,
-			Attributes: cardAttrsToJSON(lang, v.Attributes),
-			Groups:     groupsToJSON(lang, v.Groups),
+			Attributes: cardAttrsToJSON(nm, v.Attributes),
+			Groups:     groupsToJSON(nm, v.Groups),
 		})
 	}
 	if c.TypeGroup != nil {
@@ -276,7 +290,7 @@ func cardToJSON(lang i18n.Language, c *service.Card) cardJSON {
 		}
 		for _, d := range c.TypeGroup.Diffs {
 			dj := cardTypeDiffJSON{
-				Parameter: d.Parameter, Name: i18n.ParameterName(lang, d.Parameter),
+				Parameter: d.Parameter, Name: nm.ParameterName(d.Parameter),
 				Unit: d.Unit, Values: make([]cardTypeValueJSON, 0, len(d.Values)),
 			}
 			for _, v := range d.Values {
@@ -304,7 +318,7 @@ func cardToJSON(lang i18n.Language, c *service.Card) cardJSON {
 		})
 	}
 	for _, src := range c.Sources {
-		out.Sources = append(out.Sources, cardSourceToJSON(lang, src))
+		out.Sources = append(out.Sources, cardSourceToJSON(nm, src))
 	}
 	return out
 }
@@ -317,27 +331,37 @@ func nonNilStrings(s []string) []string {
 	return s
 }
 
-func cardAttrsToJSON(lang i18n.Language, attrs []service.CardAttribute) []cardAttrJSON {
+// cardAttrsToJSON — атрибуты карточки: значение по локали запроса, язык
+// текста, все варианты по языкам и название enum-значения.
+func cardAttrsToJSON(nm names, attrs []service.CardAttribute) []cardAttrJSON {
 	out := make([]cardAttrJSON, 0, len(attrs))
 	for _, a := range attrs {
-		out = append(out, cardAttrJSON{
-			Code: a.Code, Name: i18n.AttributeName(lang, a.Code),
-			Text: a.Text, Texts: a.Texts, Num: a.Num, Bool: a.Bool,
-		})
+		j := cardAttrJSON{
+			Code: a.Code, Name: nm.AttributeName(a.Code), Num: a.Num, Bool: a.Bool,
+		}
+		res := nm.resolveText(a)
+		j.Text, j.Texts, j.Lang, j.TextLangs = res.text, res.texts, res.lang, res.textLangs
+		if j.Lang == "" {
+			j.Lang = nm.detectedLang(a)
+		}
+		if a.Localized == nil && a.Text != nil {
+			j.ValueName = nm.AttributeValueName(a.Code, *a.Text)
+		}
+		out = append(out, j)
 	}
 	return out
 }
 
-func groupsToJSON(lang i18n.Language, groups []service.CardGroup) []cardGroupJSON {
+func groupsToJSON(nm names, groups []service.CardGroup) []cardGroupJSON {
 	out := make([]cardGroupJSON, 0, len(groups))
 	for _, g := range groups {
 		gj := cardGroupJSON{
-			Code: g.Code, Section: g.Section, Name: i18n.GroupName(lang, g.Code),
+			Code: g.Code, Section: g.Section, Name: nm.GroupName(g.Code),
 			Values: make([]cardValueJSON, 0, len(g.Values)),
 		}
 		for _, v := range g.Values {
 			vj := cardValueJSON{
-				Parameter: v.Parameter, Name: i18n.ParameterName(lang, v.Parameter),
+				Parameter: v.Parameter, Name: nm.ParameterName(v.Parameter),
 				Unit:  v.Unit,
 				Exact: v.Exact, Min: v.Min, Max: v.Max, Text: v.Text,
 			}
@@ -384,7 +408,7 @@ type searchPageJSON struct {
 	Offset int              `json:"offset"`
 }
 
-func searchPageToJSON(lang i18n.Language, cols []service.ValueColumn, p service.SearchPage) searchPageJSON {
+func searchPageToJSON(nm names, cols []service.ValueColumn, p service.SearchPage) searchPageJSON {
 	out := searchPageJSON{
 		Items: make([]searchItemJSON, 0, len(p.Items)),
 		Total: p.Total, Limit: p.Limit, Offset: p.Offset,
@@ -395,7 +419,7 @@ func searchPageToJSON(lang i18n.Language, cols []service.ValueColumn, p service.
 			Designation: it.Designation, Fields: fieldsToJSON(it.Fields),
 		}
 		for _, v := range it.Values {
-			item.Values = append(item.Values, searchValueToJSON(lang, v))
+			item.Values = append(item.Values, searchValueToJSON(nm, v))
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -404,16 +428,25 @@ func searchPageToJSON(lang i18n.Language, cols []service.ValueColumn, p service.
 
 // searchValueToJSON — элемент колонки значений строки поиска:
 // форма CardValue (conditions — только у параметров), name — локаль
-// запроса по виду колонки, unit — канонический код единицы.
-func searchValueToJSON(lang i18n.Language, v service.SearchValue) cardValueJSON {
+// запроса по виду колонки, unit — канонический код единицы. Локализуемый
+// атрибут (D14): text — вариант по локали запроса, lang — его язык.
+func searchValueToJSON(nm names, v service.SearchValue) cardValueJSON {
 	vj := cardValueJSON{
 		Parameter: v.Column.Code,
-		Name:      i18n.ParameterName(lang, v.Column.Code),
+		Name:      nm.ParameterName(v.Column.Code),
 		Unit:      v.Value.Unit,
 		Exact:     v.Value.Exact, Min: v.Value.Min, Max: v.Value.Max, Text: v.Value.Text,
 	}
 	if v.Column.Attr {
-		vj.Name = i18n.AttributeName(lang, v.Column.Code)
+		vj.Name = nm.AttributeName(v.Column.Code)
+		if len(v.Value.Localized) > 0 {
+			pick, _ := catalog.PickLocalized(v.Value.Localized, string(nm.lang))
+			vj.Text, vj.Lang = pick.Text, pick.Lang
+		} else {
+			vj.Lang = nm.detectedLang(service.CardAttribute{
+				Code: v.Column.Code, Text: v.Value.Text,
+			})
+		}
 	}
 	for _, c := range v.Value.Conditions {
 		vj.Conditions = append(vj.Conditions, conditionJSON{Condition: c.Condition, Value: c.Value})
@@ -508,7 +541,7 @@ type paramValueFreqJSON struct {
 	Count int    `json:"count"`
 }
 
-func parameterStatsToJSON(lang i18n.Language, ps service.ParameterStats) parameterStatsJSON {
+func parameterStatsToJSON(nm names, ps service.ParameterStats) parameterStatsJSON {
 	out := parameterStatsJSON{
 		Kind:         string(ps.Kind),
 		DataRevision: ps.DataRevision,
@@ -516,7 +549,7 @@ func parameterStatsToJSON(lang i18n.Language, ps service.ParameterStats) paramet
 	}
 	for _, p := range ps.Parameters {
 		pj := parameterStatJSON{
-			Parameter: p.Parameter, Name: i18n.ParameterName(lang, p.Parameter),
+			Parameter: p.Parameter, Name: nm.ParameterName(p.Parameter),
 			Unit: p.Unit, Min: p.Min, Max: p.Max,
 		}
 		for _, v := range p.Values {
@@ -649,8 +682,8 @@ type fieldValueDefJSON struct {
 // fieldDictionariesJSON — словари значений словарных полей обозначения
 // для построения мультивыборных фильтров: material, subclass,
 // adjustment — константные реестры internal/domain; category — данные
-// каталога (Snapshot.Categories, расширяется импортом; расширения без
-// записи в бандле отображаются кодом — D9).
+// каталога (Snapshot.Categories, расширяется импортом; название —
+// хранимое для введённых данными кодов, затем бандл, затем код — D9/D14).
 type fieldDictionariesJSON struct {
 	Material   []fieldValueDefJSON `json:"material"`
 	Subclass   []fieldValueDefJSON `json:"subclass"`
@@ -703,6 +736,7 @@ type parameterDefJSON struct {
 	IsActive       bool               `json:"is_active"`
 	Kinds          []string           `json:"kinds"`
 	EnumValues     []string           `json:"enum_values"`
+	ValueNames     map[string]string  `json:"value_names,omitempty"`
 	ConditionSets  []conditionSetJSON `json:"condition_sets"`
 }
 
@@ -718,16 +752,17 @@ type conditionSetItemJSON struct {
 }
 
 type attributeDefJSON struct {
-	Code           string   `json:"code"`
-	Name           string   `json:"name"`
-	Group          string   `json:"group,omitempty"`
-	Type           string   `json:"type"`
-	Unit           string   `json:"unit,omitempty"`
-	ValidationRule string   `json:"validation_rule,omitempty"`
-	SortOrder      int      `json:"sort_order"`
-	IsActive       bool     `json:"is_active"`
-	Kinds          []string `json:"kinds"`
-	EnumValues     []string `json:"enum_values"`
+	Code           string            `json:"code"`
+	Name           string            `json:"name"`
+	Group          string            `json:"group,omitempty"`
+	Type           string            `json:"type"`
+	Unit           string            `json:"unit,omitempty"`
+	ValidationRule string            `json:"validation_rule,omitempty"`
+	SortOrder      int               `json:"sort_order"`
+	IsActive       bool              `json:"is_active"`
+	Kinds          []string          `json:"kinds"`
+	EnumValues     []string          `json:"enum_values"`
+	ValueNames     map[string]string `json:"value_names,omitempty"`
 }
 
 type ruleDefJSON struct {
@@ -740,21 +775,21 @@ type kindRuleRefJSON struct {
 	Rule string `json:"rule"`
 }
 
-func catalogToJSON(lang i18n.Language, s *catalog.Snapshot) catalogSnapshotJSON {
+func catalogToJSON(nm names, s *catalog.Snapshot) catalogSnapshotJSON {
 	out := catalogSnapshotJSON{
 		Revision: s.Revision,
 		Kinds:    make([]kindDefJSON, 0, len(s.Kinds)),
 	}
 	for _, k := range s.Kinds {
 		out.Kinds = append(out.Kinds, kindDefJSON{
-			Code: string(k.Code), Name: i18n.KindName(lang, string(k.Code)),
+			Code: string(k.Code), Name: nm.KindName(string(k.Code)),
 		})
 	}
 	for _, sys := range s.Systems {
 		out.Systems = append(out.Systems, systemDefJSON{
 			Code:        string(sys.Code),
-			Name:        i18n.SystemName(lang, string(sys.Code)),
-			Description: i18n.SystemDescription(lang, string(sys.Code)),
+			Name:        nm.SystemName(string(sys.Code)),
+			Description: nm.SystemDescription(string(sys.Code)),
 		})
 	}
 	for _, ref := range s.SystemKinds {
@@ -765,26 +800,26 @@ func catalogToJSON(lang i18n.Language, s *catalog.Snapshot) catalogSnapshotJSON 
 	for _, u := range s.Units {
 		out.Units = append(out.Units, unitDefJSON{
 			Code:   u.Code,
-			Name:   i18n.UnitName(lang, u.Code),
-			Symbol: i18n.UnitSymbol(lang, u.Code),
+			Name:   nm.UnitName(u.Code),
+			Symbol: nm.UnitSymbol(u.Code),
 		})
 	}
 	for _, c := range s.Conditions {
 		out.Conditions = append(out.Conditions, conditionDefJSON{
-			Code: c.Code, Name: i18n.ConditionName(lang, c.Code),
+			Code: c.Code, Name: nm.ConditionName(c.Code),
 			Unit: c.Unit, AllowNegative: c.AllowNegative,
 		})
 	}
 	for _, g := range s.Groups {
 		out.Groups = append(out.Groups, groupDefJSON{
 			Code: g.Code, Section: g.SectionName,
-			Name:      i18n.GroupName(lang, g.Code),
+			Name:      nm.GroupName(g.Code),
 			SortOrder: g.SortOrder,
 		})
 	}
 	for _, p := range s.Parameters {
 		pj := parameterDefJSON{
-			Code: p.Code, Group: p.Group, Name: i18n.ParameterName(lang, p.Code), Unit: p.Unit,
+			Code: p.Code, Group: p.Group, Name: nm.ParameterName(p.Code), Unit: p.Unit,
 			ValueType: string(p.ValueType), Ceiling: p.Ceiling, AllowNegative: p.AllowNegative,
 			ValidationRule: p.ValidationRule, Priority: string(p.Priority), SortOrder: p.SortOrder,
 			IsActive:   p.Active,
@@ -792,6 +827,7 @@ func catalogToJSON(lang i18n.Language, s *catalog.Snapshot) catalogSnapshotJSON 
 			EnumValues: make([]string, 0, len(p.EnumValues)),
 		}
 		pj.EnumValues = append(pj.EnumValues, p.EnumValues...)
+		pj.ValueNames = nm.valueNames(false, p.Code, p.EnumValues)
 		for _, set := range p.ConditionSets {
 			sj := conditionSetJSON{No: set.No, Items: make([]conditionSetItemJSON, 0, len(set.Items))}
 			for _, it := range set.Items {
@@ -805,17 +841,18 @@ func catalogToJSON(lang i18n.Language, s *catalog.Snapshot) catalogSnapshotJSON 
 	}
 	for _, at := range s.Attributes {
 		aj := attributeDefJSON{
-			Code: at.Code, Name: i18n.AttributeName(lang, at.Code), Group: at.GroupName, Type: string(at.Type),
+			Code: at.Code, Name: nm.AttributeName(at.Code), Group: at.GroupName, Type: string(at.Type),
 			Unit: at.Unit, ValidationRule: at.ValidationRule, SortOrder: at.SortOrder,
 			IsActive: at.Active, Kinds: kindsToJSON(at.Kinds),
 			EnumValues: make([]string, 0, len(at.EnumValues)),
 		}
 		aj.EnumValues = append(aj.EnumValues, at.EnumValues...)
+		aj.ValueNames = nm.valueNames(true, at.Code, at.EnumValues)
 		out.Attributes = append(out.Attributes, aj)
 	}
 	for _, rl := range s.Rules {
 		out.Rules = append(out.Rules, ruleDefJSON{
-			Code: rl.Code, Description: i18n.RuleDescription(lang, rl.Code),
+			Code: rl.Code, Description: nm.RuleDescription(rl.Code),
 		})
 	}
 	for _, kr := range s.KindRules {
@@ -831,22 +868,22 @@ func catalogToJSON(lang i18n.Language, s *catalog.Snapshot) catalogSnapshotJSON 
 	}
 	for _, m := range domain.Materials() {
 		dicts.Material = append(dicts.Material, fieldValueDefJSON{
-			Code: m.Code, Name: i18n.MaterialName(lang, m.Code),
+			Code: m.Code, Name: nm.MaterialName(m.Code),
 		})
 	}
 	for _, sc := range domain.Subclasses() {
 		dicts.Subclass = append(dicts.Subclass, fieldValueDefJSON{
-			Code: sc.Code, Name: i18n.SubclassName(lang, sc.Code),
+			Code: sc.Code, Name: nm.SubclassName(sc.Code),
 		})
 	}
 	for _, a := range domain.Adjustments() {
 		dicts.Adjustment = append(dicts.Adjustment, fieldValueDefJSON{
-			Code: a.Code, Name: i18n.AdjustmentName(lang, a.Code),
+			Code: a.Code, Name: nm.AdjustmentName(a.Code),
 		})
 	}
 	for _, c := range s.Categories {
 		dicts.Category = append(dicts.Category, fieldValueDefJSON{
-			Code: c.Code, Name: i18n.CategoryName(lang, c.Code),
+			Code: c.Code, Name: nm.CategoryName(c.Code),
 		})
 	}
 	out.Dictionaries = dicts

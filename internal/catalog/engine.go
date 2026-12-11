@@ -113,65 +113,136 @@ func (e *Engine) validateAttributes(kind domain.Kind, vals []AttributeValue) []P
 // checkAttrValue — форма и семантика значения атрибута по типу
 // (docs/plan/03-data-model.md §10: текст непустой после trim, bool 0/1,
 // enum из списка, число положительно; список text_list — непустой,
-// элементы непустые и без повторов).
+// элементы непустые и без повторов; локализуемые ltext/ltext_list —
+// простая форма как text/text_list либо варианты по языкам).
 func checkAttrValue(a *AttributeDef, av AttributeValue) []Problem {
-	fail := func(id domain.MsgID, args ...any) []Problem {
-		return []Problem{Problemf(domain.CodeValidationFailed, id, args...)}
-	}
 	switch a.Type {
 	case AttrText:
-		if av.Text == nil {
-			return fail(domain.MsgEngineAttrTextExpected, a.Code)
-		}
-		if strings.TrimSpace(*av.Text) == "" {
-			return fail(domain.MsgEngineAttrTextEmpty, a.Code)
-		}
+		return checkAttrText(a, av.Text)
 	case AttrTextList:
-		if av.Texts == nil {
-			return fail(domain.MsgEngineAttrTextsExpected, a.Code)
+		return checkAttrTexts(a, av.Texts)
+	case AttrLText, AttrLTextList:
+		return checkLocalizedValue(a, av, a.Type == AttrLTextList)
+	}
+	return checkAttrScalar(a, av)
+}
+
+// checkAttrText — значение-текст задано и непусто после trim.
+func checkAttrText(a *AttributeDef, text *string) []Problem {
+	if text == nil {
+		return attrProblem(domain.MsgEngineAttrTextExpected, a.Code)
+	}
+	if strings.TrimSpace(*text) == "" {
+		return attrProblem(domain.MsgEngineAttrTextEmpty, a.Code)
+	}
+	return nil
+}
+
+// checkAttrTexts — список текстов задан, непуст, элементы непусты и без
+// повторов.
+func checkAttrTexts(a *AttributeDef, texts []string) []Problem {
+	if texts == nil {
+		return attrProblem(domain.MsgEngineAttrTextsExpected, a.Code)
+	}
+	if len(texts) == 0 {
+		return attrProblem(domain.MsgEngineAttrTextsEmpty, a.Code)
+	}
+	seen := make(map[string]bool, len(texts))
+	for _, t := range texts {
+		trimmed := strings.TrimSpace(t)
+		if trimmed == "" {
+			return attrProblem(domain.MsgEngineAttrTextsElementEmpty, a.Code)
 		}
-		if len(av.Texts) == 0 {
-			return fail(domain.MsgEngineAttrTextsEmpty, a.Code)
+		// Повторы — по trim-ключу: «x» и « x » — одна заметка.
+		if seen[trimmed] {
+			return attrProblem(domain.MsgEngineAttrTextsDuplicate, a.Code, t)
 		}
-		seen := make(map[string]bool, len(av.Texts))
-		for _, t := range av.Texts {
-			trimmed := strings.TrimSpace(t)
-			if trimmed == "" {
-				return fail(domain.MsgEngineAttrTextsElementEmpty, a.Code)
+		seen[trimmed] = true
+	}
+	return nil
+}
+
+// checkLocalizedValue — значение локализуемого атрибута: ровно одна из
+// форм — простая (без объявленного языка, проверяется как text/text_list)
+// либо варианты по языкам (язык из реестра, без повторов языков, каждый
+// вариант — как text/text_list своего типа).
+func checkLocalizedValue(a *AttributeDef, av AttributeValue, list bool) []Problem {
+	plain := av.Text != nil || av.Texts != nil
+	if len(av.Localized) == 0 {
+		if !plain {
+			return attrProblem(domain.MsgEngineAttrLocalizedExpected, a.Code)
+		}
+		if list {
+			return checkAttrTexts(a, av.Texts)
+		}
+		return checkAttrText(a, av.Text)
+	}
+	if plain {
+		return attrProblem(domain.MsgEngineAttrLocalizedExpected, a.Code)
+	}
+	seen := make(map[string]bool, len(av.Localized))
+	for _, v := range av.Localized {
+		if !domain.Language(v.Lang).IsValid() {
+			return attrProblem(domain.MsgEngineAttrLangUnknown, a.Code, v.Lang)
+		}
+		if seen[v.Lang] {
+			return attrProblem(domain.MsgEngineAttrLangDuplicate, a.Code, v.Lang)
+		}
+		seen[v.Lang] = true
+		if list {
+			if v.Texts == nil {
+				return attrProblem(domain.MsgEngineAttrLangTextsExpected, a.Code, v.Lang)
 			}
-			// Повторы — по trim-ключу: «x» и « x » — одна заметка.
-			if seen[trimmed] {
-				return fail(domain.MsgEngineAttrTextsDuplicate, a.Code, t)
+			if probs := checkAttrTexts(a, v.Texts); len(probs) > 0 {
+				return probs
 			}
-			seen[trimmed] = true
+			continue
 		}
+		if v.Text == nil {
+			return attrProblem(domain.MsgEngineAttrLangTextExpected, a.Code, v.Lang)
+		}
+		if strings.TrimSpace(*v.Text) == "" {
+			return attrProblem(domain.MsgEngineAttrLangEmpty, a.Code, v.Lang)
+		}
+	}
+	return nil
+}
+
+// attrProblem — проблема значения атрибута (код validation_failed).
+func attrProblem(id domain.MsgID, args ...any) []Problem {
+	return []Problem{Problemf(domain.CodeValidationFailed, id, args...)}
+}
+
+// checkAttrScalar — скалярные типы (enum, bool, int, number).
+func checkAttrScalar(a *AttributeDef, av AttributeValue) []Problem {
+	switch a.Type {
 	case AttrEnum:
 		if av.Text == nil {
-			return fail(domain.MsgEngineAttrEnumExpected, a.Code, strings.Join(a.EnumValues, ", "))
+			return attrProblem(domain.MsgEngineAttrEnumExpected, a.Code, strings.Join(a.EnumValues, ", "))
 		}
 		if !slices.Contains(a.EnumValues, *av.Text) {
-			return fail(domain.MsgEngineAttrEnumInvalid, a.Code, *av.Text, strings.Join(a.EnumValues, ", "))
+			return attrProblem(domain.MsgEngineAttrEnumInvalid, a.Code, *av.Text, strings.Join(a.EnumValues, ", "))
 		}
 	case AttrBool:
 		if av.Bool == nil {
-			return fail(domain.MsgEngineAttrBoolExpected, a.Code)
+			return attrProblem(domain.MsgEngineAttrBoolExpected, a.Code)
 		}
 	case AttrInt:
 		if av.Num == nil {
-			return fail(domain.MsgEngineAttrIntExpected, a.Code)
+			return attrProblem(domain.MsgEngineAttrIntExpected, a.Code)
 		}
 		if !isWholeNumber(*av.Num) {
-			return fail(domain.MsgEngineAttrWhole, a.Code)
+			return attrProblem(domain.MsgEngineAttrWhole, a.Code)
 		}
 		if *av.Num <= 0 {
-			return fail(domain.MsgEngineAttrPositive, a.Code)
+			return attrProblem(domain.MsgEngineAttrPositive, a.Code)
 		}
 	case AttrNumber:
 		if av.Num == nil {
-			return fail(domain.MsgEngineAttrNumExpected, a.Code)
+			return attrProblem(domain.MsgEngineAttrNumExpected, a.Code)
 		}
 		if *av.Num <= 0 {
-			return fail(domain.MsgEngineAttrPositive, a.Code)
+			return attrProblem(domain.MsgEngineAttrPositive, a.Code)
 		}
 	}
 	return nil

@@ -686,8 +686,10 @@ func TestAttributeValueTypes(t *testing.T) {
 		{"текст", catalog.AttributeValue{Attribute: "description", Text: s("выпрямительный")}, ""},
 		{"пустой текст", catalog.AttributeValue{Attribute: "description", Text: s("  ")},
 			"attribute «description»: text cannot be empty"},
+		// description — локализуемый (ltext, D14): текст без языка либо
+		// объект по языкам.
 		{"не текст", catalog.AttributeValue{Attribute: "description", Num: f(1)},
-			"attribute «description»: a text value is expected"},
+			"attribute «description»: exactly one of a text value or an object «language code → text» is expected"},
 		{"bool", catalog.AttributeValue{Attribute: "esdSensitive", Bool: b(true)}, ""},
 		{"не bool", catalog.AttributeValue{Attribute: "esdSensitive", Text: s("да")},
 			"attribute «esdSensitive»: a boolean value is expected"},

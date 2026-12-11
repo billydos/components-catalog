@@ -52,7 +52,66 @@ func Catalog() catalog.Input {
 		Attributes:  attributes(),
 		Rules:       rules,
 		KindRules:   kindRules(),
+		Names:       enumNames(),
 	}
+}
+
+// enumNames — названия enum-значений сидовых атрибутов по языкам (D14:
+// названия enum-значений — только данными, в бандлы не попадают): значения-
+// нотации (контактные группы IEC, буквы ГОСТ) получают читаемое название,
+// код остаётся каноническим значением. Полнота по реестру языков —
+// пин-тестом (seed/seed_test.go).
+func enumNames() map[catalog.NameKey]catalog.Localized {
+	names := map[string]map[string][2]string{
+		"relayType": {
+			"electromagnetic": {"electromagnetic", "электромагнитное"},
+			"polarized":       {"polarized", "поляризованное"},
+			"reed":            {"reed", "герконовое"},
+			"solid_state":     {"solid state", "твердотельное"},
+			"latching":        {"latching", "с фиксацией"},
+		},
+		"shaftEnd": {
+			"slotted":  {"slotted", "под шлиц"},
+			"flatted":  {"flatted", "под лыску"},
+			"plain":    {"plain", "гладкий"},
+			"threaded": {"threaded", "резьбовой"},
+		},
+		"functionalChar": {
+			"А":               {"linear", "линейная"},
+			"Б":               {"non-linear, close to logarithmic", "нелинейная, близкая к логарифмической"},
+			"В":               {"non-linear, close to inverse logarithmic", "нелинейная, близкая к обратной логарифмической"},
+			"linear":          {"linear", "линейная"},
+			"logarithmic":     {"logarithmic", "логарифмическая"},
+			"antilogarithmic": {"inverse logarithmic", "обратная логарифмическая"},
+		},
+		"contactForm": {
+			"1З": {"1 make (NO)", "1 замыкающий"},
+			"1Р": {"1 break (NC)", "1 размыкающий"},
+			"1П": {"1 changeover", "1 переключающий"},
+			"2З": {"2 make (NO)", "2 замыкающих"},
+			"2Р": {"2 break (NC)", "2 размыкающих"},
+			"2П": {"2 changeover", "2 переключающих"},
+			"3П": {"3 changeover", "3 переключающих"},
+			"4П": {"4 changeover", "4 переключающих"},
+			"1A": {"1 make (NO)", "1 замыкающий"},
+			"1B": {"1 break (NC)", "1 размыкающий"},
+			"1C": {"1 changeover", "1 переключающий"},
+			"2A": {"2 make (NO)", "2 замыкающих"},
+			"2B": {"2 break (NC)", "2 размыкающих"},
+			"2C": {"2 changeover", "2 переключающих"},
+			"3C": {"3 changeover", "3 переключающих"},
+			"4C": {"4 changeover", "4 переключающих"},
+		},
+	}
+	out := make(map[catalog.NameKey]catalog.Localized, len(names))
+	for attr, values := range names {
+		for value, pair := range values {
+			out[catalog.NameKey{
+				Entity: catalog.NameAttributes, Code: attr, Value: value, Field: catalog.NameField,
+			}] = catalog.Localized{"en": pair[0], "ru": pair[1]}
+		}
+	}
+	return out
 }
 
 // units — канонический справочник единиц (docs/plan/03-data-model.md §3).
@@ -1083,12 +1142,15 @@ func parameters() []catalog.ParameterDef {
 }
 
 // attributes — стартовый набор атрибутов (docs/plan/03-data-model.md §10).
-// Применимость без пометки — все классы (D7).
+// Применимость без пометки — все классы (D7). Типы ltext/ltext_list —
+// тексты для чтения, которые могут иметь переводы (D14): значение без
+// языка либо варианты по языкам; text/text_list — нотация и идентификаторы
+// (ТУ, заказные коды, варианты исполнения), перевод не предполагается.
 func attributes() []catalog.AttributeDef {
 	trDi := []domain.Kind{domain.KindTransistor, domain.KindDiode}
 	return []catalog.AttributeDef{
-		{Code: "description", Type: catalog.AttrText, SortOrder: 10, Active: true},
-		{Code: "structure", Type: catalog.AttrText,
+		{Code: "description", Type: catalog.AttrLText, SortOrder: 10, Active: true},
+		{Code: "structure", Type: catalog.AttrLText,
 			SortOrder: 20, Active: true, Kinds: trDi},
 		{Code: "polarized", Type: catalog.AttrBool,
 			SortOrder: 30, Active: true, Kinds: []domain.Kind{domain.KindCapacitor}},
@@ -1106,11 +1168,11 @@ func attributes() []catalog.AttributeDef {
 				"А", "Б", "В",
 				"linear", "logarithmic", "antilogarithmic",
 			}},
-		{Code: "technology", Type: catalog.AttrText, SortOrder: 50, Active: true},
-		{Code: "package", Type: catalog.AttrText, SortOrder: 60, Active: true},
-		{Code: "packageMaterial", Type: catalog.AttrText, SortOrder: 70, Active: true},
-		{Code: "colorMarking", Type: catalog.AttrText, SortOrder: 80, Active: true},
-		{Code: "pinout", Type: catalog.AttrText, SortOrder: 90, Active: true},
+		{Code: "technology", Type: catalog.AttrLText, SortOrder: 50, Active: true},
+		{Code: "package", Type: catalog.AttrLText, SortOrder: 60, Active: true},
+		{Code: "packageMaterial", Type: catalog.AttrLText, SortOrder: 70, Active: true},
+		{Code: "colorMarking", Type: catalog.AttrLText, SortOrder: 80, Active: true},
+		{Code: "pinout", Type: catalog.AttrLText, SortOrder: 90, Active: true},
 		{Code: "esdSensitive", Type: catalog.AttrBool,
 			SortOrder: 100, Active: true},
 		{Code: "militaryGrade", Type: catalog.AttrBool,
@@ -1118,7 +1180,7 @@ func attributes() []catalog.AttributeDef {
 		{Code: "radiationHardened", Type: catalog.AttrBool,
 			SortOrder: 120, Active: true},
 		{Code: "spec", Type: catalog.AttrTextList, SortOrder: 130, Active: true},
-		{Code: "notes", Type: catalog.AttrTextList, SortOrder: 140, Active: true},
+		{Code: "notes", Type: catalog.AttrLTextList, SortOrder: 140, Active: true},
 		{Code: "yearFrom", Type: catalog.AttrInt,
 			ValidationRule: catalog.RuleYearRange, SortOrder: 150, Active: true},
 		{Code: "yearTo", Type: catalog.AttrInt,

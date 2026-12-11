@@ -3,20 +3,88 @@ package storage
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/billydos/components-catalog/internal/domain"
 )
 
 // ddlFixtures — замороженные срезы DDL прошлых версий схемы (план 09
 // §9): источник построения баз-фикстур для проверок эквивалентности
-// «свежая ≡ мигрированная» (тесты storage) и фазы migrate qa-прогонщика
+// «свежая ≡ мигрированная» (тесты storage) и фаза migrate qa-прогонщика
 // (нога postgres). Срез — дословная копия ddlStatements соответствующей
-// версии на момент её релиза: правка замороженного среза — правка
+// версии на момент её выпуска: правка замороженного среза — правка
 // истории; новая версия схемы добавляется новым ключом, существующие
-// не меняются. В производственный путь не входит.
+// не меняются. Срезы 16 и 17 выведены из среза 15 заменой одного
+// оператора и добавлением одного (обе части сами заморожены: срез 17
+// использует замороженный текст шага миграции 17); с живым ddlStatements
+// срезы общих констант не имеют. Nil —
+// версия не зафиксирована (CreateFixture отказывает). В производственный
+// путь не входит.
 var ddlFixtures = map[int][]string{
 	SchemaBaseline: ddlStatementsV15,
+	16:             ddlStatementsV16(),
+	17:             ddlStatementsV17(),
+}
+
+// replaceStatement возвращает копию среза с одним заменённым оператором —
+// тем, что начинается с prefix (ровно один такой обязателен); false —
+// оператор не найден либо не единственный.
+func replaceStatement(stmts []string, prefix, repl string) ([]string, bool) {
+	out := slices.Clone(stmts)
+	hit := -1
+	for i, s := range out {
+		if !strings.HasPrefix(s, prefix) {
+			continue
+		}
+		if hit >= 0 {
+			return nil, false
+		}
+		hit = i
+	}
+	if hit < 0 {
+		return nil, false
+	}
+	out[hit] = repl
+	return out, true
+}
+
+// ddlParametersV16 — таблица parameters версии 16: последней добавлена
+// колонка priority (ALTER TABLE … ADD COLUMN дописывает в конец).
+const ddlParametersV16 = `CREATE TABLE IF NOT EXISTS parameters (
+    code            TEXT PRIMARY KEY,
+    group_code      TEXT NOT NULL REFERENCES parameter_groups(code),
+    unit_code       TEXT NULL REFERENCES units(code),
+    value_type      TEXT NOT NULL,
+    value_ceiling   REAL NULL,
+    allow_negative  INTEGER NOT NULL DEFAULT 0,
+    validation_rule TEXT NULL REFERENCES validation_rules(code),
+    sort_order      INTEGER NOT NULL,
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    priority        TEXT NULL
+)`
+
+// ddlStatementsV16 — DDL версии 16 (колонка priority таблицы parameters):
+// срез версии 15 с заменённым оператором parameters.
+func ddlStatementsV16() []string {
+	stmts, ok := replaceStatement(ddlStatementsV15,
+		"CREATE TABLE IF NOT EXISTS parameters (", ddlParametersV16)
+	if !ok {
+		return nil
+	}
+	return stmts
+}
+
+// ddlStatementsV17 — DDL версии 17 (таблица catalog_names): срез версии
+// 16 плюс оператор таблицы — тот же замороженный текст, что в шаге
+// миграции 17.
+func ddlStatementsV17() []string {
+	stmts := ddlStatementsV16()
+	if stmts == nil {
+		return nil
+	}
+	return append(slices.Clone(stmts), ddlCatalogNamesV17)
 }
 
 // ddlStatementsV15 — DDL версии 15 (инвариант D11 на уровне БД: kind_code
@@ -347,7 +415,7 @@ var ddlStatementsV15 = []string{
 // вставка меты подавляют конфликты); в производственный путь не входит.
 func (d *DB) CreateFixture(ctx context.Context, version int) error {
 	stmts, ok := ddlFixtures[version]
-	if !ok {
+	if !ok || stmts == nil {
 		return fmt.Errorf("schema fixture version %d is not registered", version)
 	}
 	tx, err := d.Begin(ctx)

@@ -74,9 +74,10 @@ func repeatableQueryParam(name string) bool {
 }
 
 // parseSearchQuery разбирает параметры поиска в запрос сервисного слоя;
+// ov — слой хранимых названий каталога снимка (канонизация category);
 // применимость фильтров к классу и типы значений проверяет сервис
 // (единственная точка валидации — тексты ошибок не дублируются).
-func parseSearchQuery(values url.Values, snap *catalog.Snapshot) (service.SearchQuery, error) {
+func parseSearchQuery(values url.Values, snap *catalog.Snapshot, ov i18n.Overlay) (service.SearchQuery, error) {
 	// Повторяемые параметры (набор id, словарные фильтры мультивыбора)
 	// исключены из проверки повторов; потолок набора id, положительность
 	// и дубликаты значений проверяет сервис, дубликаты канонических
@@ -154,7 +155,7 @@ func parseSearchQuery(values url.Values, snap *catalog.Snapshot) (service.Search
 			// отвергает сервис).
 			codes := make([]string, 0, len(values[name]))
 			for _, val := range values[name] {
-				code, args, msgID, ok := canonicalizeFieldCode(name, val, snap)
+				code, args, msgID, ok := canonicalizeFieldCode(name, val, snap, ov)
 				if !ok {
 					return q, domain.NewErrorf(domain.CodeValidationFailed, msgID, args...)
 				}
@@ -162,7 +163,7 @@ func parseSearchQuery(values url.Values, snap *catalog.Snapshot) (service.Search
 			}
 			q.Fields = append(q.Fields, service.FieldFilter{Field: name, Texts: codes})
 		case known && !numeric:
-			if code, args, msgID, ok := canonicalizeFieldCode(name, v, snap); !ok {
+			if code, args, msgID, ok := canonicalizeFieldCode(name, v, snap, ov); !ok {
 				return q, domain.NewErrorf(domain.CodeValidationFailed, msgID, args...)
 			} else {
 				q.Fields = append(q.Fields, service.FieldFilter{Field: name, Text: code})
@@ -224,11 +225,12 @@ func parseValueColumn(v string) (service.ValueColumn, bool) {
 
 // canonicalizeFieldCode канонизирует значение словарного поля разбора
 // (material, subclass, adjustment, category): код либо отображаемое
-// название локали → стабильный код (словарь category — коды каталога).
+// название (бандл либо хранимое из слоя ov) → стабильный код (словарь
+// category — коды каталога).
 // Поле base (тип записи) канонизируется как обозначение (верхний регистр,
 // нормализация дефисов и пробелов). При неудаче возвращает аргументы
 // и MsgID ошибки для ответа.
-func canonicalizeFieldCode(field, value string, snap *catalog.Snapshot) (string, []any, domain.MsgID, bool) {
+func canonicalizeFieldCode(field, value string, snap *catalog.Snapshot, ov i18n.Overlay) (string, []any, domain.MsgID, bool) {
 	switch field {
 	case "material":
 		if code, ok := i18n.MaterialCode(value); ok {
@@ -248,7 +250,9 @@ func canonicalizeFieldCode(field, value string, snap *catalog.Snapshot) (string,
 		return value, []any{value, strings.Join(domain.AdjustmentCodes(), ", ")},
 			domain.MsgUnknownAdjust, false
 	case "category":
-		if code, ok := i18n.CategoryCode(value, snap.CategoryCodes()); ok {
+		// Хранимые названия категорий, введённых данными, канонизируются
+		// наравне с бандловыми сида (D14).
+		if code, ok := ov.CategoryCode(value, snap.CategoryCodes()); ok {
 			return code, nil, "", true
 		}
 		return value, []any{value, strings.Join(snap.CategoryCodes(), ", ")},

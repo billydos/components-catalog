@@ -138,18 +138,34 @@ func floorDiv3(x int) int {
 // единица отображения (мантисса в [1, 1000)) либо символ канонической
 // единицы, если приставки не определены. unit "" — безразмерное значение.
 func FormatValue(l Language, unit string, v float64) string {
+	return formatValue(l, unit, v, nil)
+}
+
+// formatValue — значение с единицей; stored — символ единицы из
+// накладываемого слоя хранимых названий (Overlay.FormatValue; nil —
+// символа в слое нет, выводится бандл и таблицы приставок). Слой
+// применяется там, где единица выводится без приставки: приставки
+// связаны с кодом канонических единиц и с хранимым символом не
+// комбинируются.
+func formatValue(l Language, unit string, v float64, stored func(Language, string) string) string {
+	symbol := func(unit string) string {
+		if stored != nil {
+			return stored(l, unit)
+		}
+		return UnitSymbol(l, unit)
+	}
 	num := FormatNumber(l, v)
 	if unit == "" {
 		return num
 	}
 	b, ok := unitExps[unit]
 	if !ok {
-		return num + " " + UnitSymbol(l, unit)
+		return num + " " + symbol(unit)
 	}
 	// Экспонента значения в базовых единицах; ноль выводится символом
 	// канонической единицы.
 	if v == 0 || math.IsInf(v, 0) || math.IsNaN(v) {
-		return num + " " + UnitSymbol(l, unit)
+		return num + " " + symbol(unit)
 	}
 	k := 3 * floorDiv3(decExp(v)+b)
 	if k < -12 {
@@ -169,6 +185,11 @@ func FormatValue(l Language, unit string, v float64) string {
 		// мантисса 1000…9999 остаётся как есть.
 		mantissa /= 1000
 		k += 3
+	}
+	if stored != nil && k == b {
+		// Приставка не потребовалась — единица выводится своим символом
+		// (слой → бандл).
+		return FormatNumber(l, mantissa) + " " + symbol(unit)
 	}
 	s := scriptFor(l)
 	return FormatNumber(l, mantissa) + " " + s.prefixes[k] + s.bases[unit]

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -378,9 +380,17 @@ func explicitFields(c *service.Card, parsed *domain.ParsedDesignation) []domain.
 	return out
 }
 
-// attrTreeValue — скаляр либо массив строк (text_list) значения атрибута.
+// attrTreeValue — скаляр, массив строк (text_list) либо объект «код
+// языка → текст» локализуемого атрибута (D14: варианты по языкам, порядок —
+// по коду языка; значение без языка пишется простой формой).
 func attrTreeValue(a service.CardAttribute) value {
 	switch {
+	case a.Localized != nil:
+		members := make([]member, 0, len(a.Localized))
+		for _, v := range a.Localized {
+			members = append(members, pair(v.Lang, localizedTreeValue(v)))
+		}
+		return object(members...)
 	case a.Texts != nil:
 		items := make([]value, 0, len(a.Texts))
 		for _, s := range a.Texts {
@@ -395,6 +405,15 @@ func attrTreeValue(a service.CardAttribute) value {
 		return boolean(*a.Bool)
 	}
 	return nullValue()
+}
+
+// localizedTreeValue — текст варианта по языкам: строка (ltext) либо
+// массив строк (ltext_list).
+func localizedTreeValue(v catalog.LocalizedText) value {
+	if v.Text != nil {
+		return str(*v.Text)
+	}
+	return strArray(v.Texts)
 }
 
 // valueTree — объект значения параметра: parameter, value|min|max|text,
@@ -423,18 +442,22 @@ func valueTree(v service.CardValue) value {
 // catalogTree строит дерево секции catalog из снимка (подразделы —
 // в порядке catalogSubsections; пустые поля опускаются: чтение
 // восстанавливает нулевые значения, is_active пишется всегда явно).
+// Хранимые названия (D14) пишутся у своих строк: name (symbol,
+// description) и enum_names — только для групп, у которых названия есть
+// (названия кодов сида — бандлы — в файл не попадают).
 func catalogTree(snap *catalog.Snapshot) value {
 	cat := value{kind: kindObject}
+	ix := indexNames(snap)
 
 	kindRows := make([]value, 0, len(snap.Kinds))
 	for _, k := range snap.Kinds {
-		kindRows = append(kindRows, object(pair("code", str(string(k.Code)))))
+		kindRows = append(kindRows, object(ix.namedRow(catalog.NameKinds, string(k.Code))...))
 	}
 	cat.members = append(cat.members, pair("kinds", array(kindRows...)))
 
 	sysRows := make([]value, 0, len(snap.Systems))
 	for _, s := range snap.Systems {
-		sysRows = append(sysRows, object(pair("code", str(string(s.Code)))))
+		sysRows = append(sysRows, object(ix.namedRow(catalog.NameSystems, string(s.Code))...))
 	}
 	if len(sysRows) > 0 {
 		cat.members = append(cat.members, pair("designation_systems", array(sysRows...)))
@@ -451,7 +474,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	unitRows := make([]value, 0, len(snap.Units))
 	for _, u := range snap.Units {
-		unitRows = append(unitRows, object(pair("code", str(u.Code))))
+		unitRows = append(unitRows, object(ix.namedRow(catalog.NameUnits, u.Code)...))
 	}
 	if len(unitRows) > 0 {
 		cat.members = append(cat.members, pair("units", array(unitRows...)))
@@ -459,7 +482,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	catRows := make([]value, 0, len(snap.Categories))
 	for _, c := range snap.Categories {
-		catRows = append(catRows, object(pair("code", str(c.Code))))
+		catRows = append(catRows, object(ix.namedRow(catalog.NameCategories, c.Code)...))
 	}
 	if len(catRows) > 0 {
 		cat.members = append(cat.members, pair("categories", array(catRows...)))
@@ -467,7 +490,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	stRows := make([]value, 0, len(snap.SourceTypes))
 	for _, st := range snap.SourceTypes {
-		stRows = append(stRows, object(pair("code", str(st.Code))))
+		stRows = append(stRows, object(ix.namedRow(catalog.NameSourceTypes, st.Code)...))
 	}
 	if len(stRows) > 0 {
 		cat.members = append(cat.members, pair("source_types", array(stRows...)))
@@ -475,7 +498,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	condRows := make([]value, 0, len(snap.Conditions))
 	for _, c := range snap.Conditions {
-		members := []member{pair("code", str(c.Code))}
+		members := ix.namedRow(catalog.NameConditions, c.Code)
 		if c.Unit != "" {
 			members = append(members, pair("unit", str(c.Unit)))
 		}
@@ -490,9 +513,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	groupRows := make([]value, 0, len(snap.Groups))
 	for _, g := range snap.Groups {
-		members := []member{
-			pair("code", str(g.Code)), pair("section", str(g.SectionName)),
-		}
+		members := append(ix.namedRow(catalog.NameGroups, g.Code), pair("section", str(g.SectionName)))
 		if g.SortOrder != 0 {
 			members = append(members, pair("sort_order", num(float64(g.SortOrder))))
 		}
@@ -504,7 +525,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	paramRows := make([]value, 0, len(snap.Parameters))
 	for _, p := range snap.Parameters {
-		paramRows = append(paramRows, parameterTree(&p))
+		paramRows = append(paramRows, parameterTree(&p, ix))
 	}
 	if len(paramRows) > 0 {
 		cat.members = append(cat.members, pair("parameters", array(paramRows...)))
@@ -512,7 +533,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	attrRows := make([]value, 0, len(snap.Attributes))
 	for _, a := range snap.Attributes {
-		attrRows = append(attrRows, attributeTree(&a))
+		attrRows = append(attrRows, attributeTree(&a, ix))
 	}
 	if len(attrRows) > 0 {
 		cat.members = append(cat.members, pair("attributes", array(attrRows...)))
@@ -520,7 +541,7 @@ func catalogTree(snap *catalog.Snapshot) value {
 
 	ruleRows := make([]value, 0, len(snap.Rules))
 	for _, r := range snap.Rules {
-		ruleRows = append(ruleRows, object(pair("code", str(r.Code))))
+		ruleRows = append(ruleRows, object(ix.namedRow(catalog.NameRules, r.Code)...))
 	}
 	if len(ruleRows) > 0 {
 		cat.members = append(cat.members, pair("validation_rules", array(ruleRows...)))
@@ -537,11 +558,63 @@ func catalogTree(snap *catalog.Snapshot) value {
 	return cat
 }
 
-// parameterTree — строка подраздела parameters.
-func parameterTree(p *catalog.ParameterDef) value {
-	members := []member{
-		pair("code", str(p.Code)), pair("group", str(p.Group)),
+// nameIndex — хранимые названия снимка по группам (D14): ключ группы →
+// тексты по языкам.
+type nameIndex map[catalog.NameKey]catalog.Localized
+
+func indexNames(snap *catalog.Snapshot) nameIndex {
+	ix := make(nameIndex, len(snap.Names))
+	for _, r := range snap.Names {
+		key := r.Key()
+		if ix[key] == nil {
+			ix[key] = make(catalog.Localized, 2)
+		}
+		ix[key][r.Lang] = r.Text
 	}
+	return ix
+}
+
+// namedRow — начало строки подраздела: code и ключи названий определения
+// (name, symbol, description — только заданные), в порядке ключей чтения.
+func (ix nameIndex) namedRow(entity catalog.NameEntity, code string) []member {
+	members := []member{pair("code", str(code))}
+	for _, field := range nameKeys(string(entity)) {
+		if lv := ix[catalog.NameKey{Entity: entity, Code: code, Field: field}]; lv != nil {
+			members = append(members, pair(field, localizedTree(lv)))
+		}
+	}
+	return members
+}
+
+// enumNamesMember — ключ enum_names строки параметра либо атрибута:
+// значения в порядке enum_values, у которых есть названия; ok — ключ
+// пишется.
+func (ix nameIndex) enumNamesMember(entity catalog.NameEntity, code string, enums []string) (member, bool) {
+	var members []member
+	for _, v := range enums {
+		if lv := ix[catalog.NameKey{Entity: entity, Code: code, Value: v, Field: catalog.NameField}]; lv != nil {
+			members = append(members, pair(v, localizedTree(lv)))
+		}
+	}
+	if len(members) == 0 {
+		return member{}, false
+	}
+	return pair("enum_names", object(members...)), true
+}
+
+// localizedTree — объект «код языка → строка», языки по коду.
+func localizedTree(lv catalog.Localized) value {
+	members := make([]member, 0, len(lv))
+	for _, lang := range slices.Sorted(maps.Keys(lv)) {
+		members = append(members, pair(lang, str(lv[lang])))
+	}
+	return object(members...)
+}
+
+// parameterTree — строка подраздела parameters.
+func parameterTree(p *catalog.ParameterDef, ix nameIndex) value {
+	members := ix.namedRow(catalog.NameParameters, p.Code)
+	members = append(members, pair("group", str(p.Group)))
 	if p.Unit != "" {
 		members = append(members, pair("unit", str(p.Unit)))
 	}
@@ -559,6 +632,9 @@ func parameterTree(p *catalog.ParameterDef) value {
 			vals = append(vals, str(e))
 		}
 		members = append(members, pair("enum_values", array(vals...)))
+	}
+	if m, ok := ix.enumNamesMember(catalog.NameParameters, p.Code, p.EnumValues); ok {
+		members = append(members, m)
 	}
 	if len(p.ConditionSets) > 0 {
 		sets := make([]value, 0, len(p.ConditionSets))
@@ -595,8 +671,8 @@ func parameterTree(p *catalog.ParameterDef) value {
 }
 
 // attributeTree — строка подраздела attributes.
-func attributeTree(a *catalog.AttributeDef) value {
-	members := []member{pair("code", str(a.Code))}
+func attributeTree(a *catalog.AttributeDef, ix nameIndex) value {
+	members := ix.namedRow(catalog.NameAttributes, a.Code)
 	if a.GroupName != "" {
 		members = append(members, pair("group", str(a.GroupName)))
 	}
@@ -617,6 +693,9 @@ func attributeTree(a *catalog.AttributeDef) value {
 			vals = append(vals, str(e))
 		}
 		members = append(members, pair("enum_values", array(vals...)))
+	}
+	if m, ok := ix.enumNamesMember(catalog.NameAttributes, a.Code, a.EnumValues); ok {
+		members = append(members, m)
 	}
 	if a.ValidationRule != "" {
 		members = append(members, pair("rule", str(a.ValidationRule)))

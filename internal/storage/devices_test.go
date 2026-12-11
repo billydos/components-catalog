@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
 	"github.com/billydos/components-catalog/internal/testutil"
 )
@@ -1070,6 +1071,184 @@ func TestConcurrentAttrTextListWriters(t *testing.T) {
 			if len(rows) != 1 || !slices.Equal(rows[0].Texts,
 				[]string{"заметка один", "заметка два", "заметка три"}) {
 				t.Fatalf("итог гонки: %+v", rows)
+			}
+		})
+	}
+}
+
+// TestReplaceAttributesLocalized — локализуемые атрибуты (D14): вариант на
+// язык — своя строка с lang, чтение группирует варианты по языку (порядок
+// языков лексикографический, элементы — по sort_order); длины списков по
+// языкам не связаны; замена простой формой убирает варианты. Запись и
+// исполнение. Обе СУБД.
+func TestReplaceAttributesLocalized(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openDevicesDB(t, dialect)
+			ctx := context.Background()
+
+			tx, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			if _, err := tx.exec(ctx, `
+INSERT INTO attributes(code, value_type, sort_order)
+VALUES ('ldesc', 'ltext', 0), ('lnotes', 'ltext_list', 1), ('spec', 'text', 2)`, nil); err != nil {
+				t.Fatalf("сид: %v", err)
+			}
+			id, _, err := tx.InsertDevice(ctx, "resistor", "gost", "МЛТ-0.5")
+			if err != nil {
+				t.Fatalf("вставка: %v", err)
+			}
+			want := []AttrRow{
+				{Attribute: "ldesc", Localized: []LocalizedRow{
+					{Lang: "en", Text: &[]string{"low power"}[0], Texts: []string{"low power"}},
+					{Lang: "ru", Text: &[]string{"маломощный"}[0], Texts: []string{"маломощный"}},
+				}},
+				{Attribute: "lnotes", Localized: []LocalizedRow{
+					{Lang: "en", Text: &[]string{"note"}[0], Texts: []string{"note"}},
+					{Lang: "ru", Text: &[]string{"заметка"}[0], Texts: []string{"заметка", "вторая"}},
+				}},
+				{Attribute: "spec", Text: &[]string{"ОЖ0.467.093ТУ"}[0], Texts: []string{"ОЖ0.467.093ТУ"}},
+			}
+			write := func(rows []AttrRow) {
+				t.Helper()
+				if err := tx.ReplaceAttributes(ctx, id, rows); err != nil {
+					t.Fatalf("атрибуты: %v", err)
+				}
+			}
+			write(want)
+			variantID, err := tx.InsertVariant(ctx, id, "0.125 Вт", 0)
+			if err != nil {
+				t.Fatalf("исполнение: %v", err)
+			}
+			variantAttr := []AttrRow{{Attribute: "ldesc", Localized: []LocalizedRow{
+				{Lang: "ru", Text: &[]string{"маломощный (вариант)"}[0], Texts: []string{"маломощный (вариант)"}},
+			}}}
+			if err := tx.InsertVariantAttributes(ctx, variantID, variantAttr); err != nil {
+				t.Fatalf("атрибуты исполнения: %v", err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+
+			load := func() []AttrRow {
+				t.Helper()
+				rtx, err := db.BeginReadOnly(ctx)
+				if err != nil {
+					t.Fatalf("begin чтения: %v", err)
+				}
+				defer rtx.Rollback() //nolint:errcheck — чтение без побочных эффектов
+				rows, err := rtx.LoadAttributes(ctx, id)
+				if err != nil {
+					t.Fatalf("чтение: %v", err)
+				}
+				vrows, err := rtx.LoadVariantAttributesByIDs(ctx, []int64{variantID})
+				if err != nil {
+					t.Fatalf("чтение исполнения: %v", err)
+				}
+				if !reflect.DeepEqual(vrows[variantID], variantAttr) {
+					t.Fatalf("атрибуты исполнения: %+v, ожидались %+v", vrows[variantID], variantAttr)
+				}
+				return rows
+			}
+			if rows := load(); !reflect.DeepEqual(rows, want) {
+				t.Fatalf("атрибуты: %+v, ожидались %+v", rows, want)
+			}
+			batched, err := db.LoadAttributesByIDsCodes(ctx, []int64{id}, []string{"ldesc", "lnotes"})
+			if err != nil {
+				t.Fatalf("пакетное чтение: %v", err)
+			}
+			if !reflect.DeepEqual(batched[id], want[:2]) {
+				t.Fatalf("пакетное чтение: %+v, ожидались %+v", batched[id], want[:2])
+			}
+			rtx, err := db.BeginReadOnly(ctx)
+			if err != nil {
+				t.Fatalf("begin чтения: %v", err)
+			}
+			vbatched, err := rtx.LoadVariantAttributesByIDsCodes(ctx, []int64{variantID}, nil)
+			rtx.Rollback() //nolint:errcheck — чтение без побочных эффектов
+			if err != nil || !reflect.DeepEqual(vbatched[variantID], variantAttr) {
+				t.Fatalf("пакетное чтение исполнения: %+v %v", vbatched, err)
+			}
+
+			// Замена простой формой (значение без языка) убирает варианты.
+			tx, err = db.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			write([]AttrRow{{Attribute: "ldesc", Text: &[]string{"простая строка"}[0]}})
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			rows := load()
+			if len(rows) != 1 || rows[0].Attribute != "ldesc" || rows[0].Localized != nil ||
+				*rows[0].Text != "простая строка" {
+				t.Fatalf("после замены простой формой: %+v", rows)
+			}
+		})
+	}
+}
+
+// TestCatalogNamesRoundTrip — хранимые названия каталога (D14): запись
+// строк входа с названиями, чтение снимка в каноническом порядке; строка
+// без ключей названий сохраняет действующие (FillDefaults входа), пустая
+// карта снимает. Обе СУБД.
+func TestCatalogNamesRoundTrip(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := openDevicesDB(t, dialect)
+			ctx := context.Background()
+			key := func(entity catalog.NameEntity, code, value, field string) catalog.NameKey {
+				return catalog.NameKey{Entity: entity, Code: code, Value: value, Field: field}
+			}
+			write := func(in catalog.Input) {
+				t.Helper()
+				tx, err := db.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin: %v", err)
+				}
+				if err := tx.WriteCatalog(ctx, in); err != nil {
+					t.Fatalf("WriteCatalog: %v", err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatalf("commit: %v", err)
+				}
+			}
+			in := catalog.Input{
+				Units: []catalog.UnitDef{{Code: "kV"}},
+				Names: map[catalog.NameKey]catalog.Localized{
+					key(catalog.NameUnits, "kV", "", catalog.NameField):   {"en": "kilovolt", "ru": "киловольт"},
+					key(catalog.NameUnits, "kV", "", catalog.SymbolField): {"en": "kV", "ru": "кВ"},
+				},
+			}
+			write(in)
+			want := []catalog.NameRow{
+				{Entity: catalog.NameUnits, Code: "kV", Field: "name", Lang: "en", Text: "kilovolt"},
+				{Entity: catalog.NameUnits, Code: "kV", Field: "name", Lang: "ru", Text: "киловольт"},
+				{Entity: catalog.NameUnits, Code: "kV", Field: "symbol", Lang: "en", Text: "kV"},
+				{Entity: catalog.NameUnits, Code: "kV", Field: "symbol", Lang: "ru", Text: "кВ"},
+			}
+			snap, err := db.LoadSnapshot(ctx)
+			if err != nil {
+				t.Fatalf("LoadSnapshot: %v", err)
+			}
+			if !reflect.DeepEqual(snap.Names, want) {
+				t.Fatalf("названия: %+v, ожидались %+v", snap.Names, want)
+			}
+			// Строка без ключей названий не трогает хранимые названия.
+			write(catalog.Input{Units: in.Units})
+			snap, err = db.LoadSnapshot(ctx)
+			if err != nil || !reflect.DeepEqual(snap.Names, want) {
+				t.Fatalf("названия после строки без ключей: %+v %v", snap.Names, err)
+			}
+			// Пустая карта снимает группу.
+			write(catalog.Input{Units: in.Units, Names: map[catalog.NameKey]catalog.Localized{
+				key(catalog.NameUnits, "kV", "", catalog.SymbolField): {},
+			}})
+			snap, err = db.LoadSnapshot(ctx)
+			if err != nil || len(snap.Names) != 2 {
+				t.Fatalf("названия после снятия символа: %+v %v", snap.Names, err)
 			}
 		})
 	}

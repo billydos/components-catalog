@@ -143,16 +143,24 @@ type FindResult struct {
 type CardAttribute struct {
 	Code string
 	Text *string
-	// Texts — список заметок атрибута типа text_list (порядок — порядок
+	// Texts — список заметок атрибута типа text_list либо ltext_list без
+	// языка (порядок — порядок
 	// списка наполнения); nil у скалярных атрибутов.
 	Texts []string
-	Num   *float64
-	Bool  *bool
+	// Localized — варианты локализуемого атрибута (ltext, ltext_list) по
+	// языкам, в порядке кодов языков (D14): текст без объявленного языка
+	// остаётся в Text/Texts, и тогда Localized равно nil. Выбор варианта
+	// по локали — транспорт (catalog.PickLocalized).
+	Localized []catalog.LocalizedText
+	Num       *float64
+	Bool      *bool
 }
 
 // CardValue — значение параметра с условиями в карточке (отображаемые
 // название и символ единицы — бандлы internal/i18n: param.<код>,
-// unit.<код>.symbol — D9; Unit — канонический код).
+// unit.<код>.symbol — D9; Unit — канонический код). Localized — варианты
+// текста по языкам одной строкой на язык (колонки поиска локализуемых
+// атрибутов, D14); nil у параметров и значений без объявленного языка.
 type CardValue struct {
 	Parameter  string
 	Unit       string
@@ -160,6 +168,7 @@ type CardValue struct {
 	Min        *float64
 	Max        *float64
 	Text       *string
+	Localized  []catalog.LocalizedText
 	Conditions []catalog.ConditionValue
 }
 
@@ -357,7 +366,7 @@ func (c ValueColumn) String() string {
 
 // SearchValue — значение колонки значений строки поиска:
 // запрошенная колонка и её значение у записи формы CardValue (у атрибутов
-// Parameter — код атрибута, заполнены Text либо Exact).
+// Parameter — код атрибута, заполнены Text, Localized либо Exact).
 type SearchValue struct {
 	Column ValueColumn
 	Value  CardValue

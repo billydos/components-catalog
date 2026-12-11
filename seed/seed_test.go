@@ -556,11 +556,26 @@ func TestSeedSpotChecks(t *testing.T) {
 	if a := attr("structure"); !a.AppliesTo(domain.KindTransistor) || !a.AppliesTo(domain.KindDiode) || a.AppliesTo(domain.KindResistor) {
 		t.Errorf("structure: применимость %v", a.Kinds)
 	}
-	// Текстовые атрибуты-списки: заметки и ТУ (03 §10); datasheetUrl
-	// упразднён (D13) — указатели на документацию несут источники.
-	for _, code := range []string{"notes", "spec"} {
-		if a := attr(code); a.Type != catalog.AttrTextList || len(a.Kinds) != 0 {
-			t.Errorf("%s: %+v", code, a)
+	// Текстовые атрибуты-списки: заметки — локализуемый (ltext_list, D14),
+	// ТУ — нотация (text_list); datasheetUrl упразднён (D13) — указатели
+	// на документацию несут источники.
+	if a := attr("notes"); a.Type != catalog.AttrLTextList || len(a.Kinds) != 0 {
+		t.Errorf("notes: %+v", a)
+	}
+	if a := attr("spec"); a.Type != catalog.AttrTextList || len(a.Kinds) != 0 {
+		t.Errorf("spec: %+v", a)
+	}
+	// Локализуемые тексты (D14): описательные атрибуты принимают варианты
+	// по языкам; нотация (ТУ, заказные коды, варианты исполнения) остаётся
+	// text/text_list.
+	for _, code := range []string{"description", "structure", "technology", "package", "packageMaterial", "colorMarking", "pinout"} {
+		if a := attr(code); a.Type != catalog.AttrLText {
+			t.Errorf("%s: тип %s, ожидался ltext", code, a.Type)
+		}
+	}
+	for _, code := range []string{"caseVariant", "orderCode"} {
+		if a := attr(code); a.Type != catalog.AttrText {
+			t.Errorf("%s: тип %s, ожидался text", code, a.Type)
 		}
 	}
 	if a, ok := snap.Attribute("datasheetUrl"); ok {
@@ -676,6 +691,36 @@ func TestSeedI18nNoOrphans(t *testing.T) {
 			if !want[k] {
 				t.Errorf("бандл %s: ключ %q не соответствует ни одному коду каталога", string(l), k)
 			}
+		}
+	}
+}
+
+// Названия enum-значений сидовых атрибутов (D14) — только данными, в
+// бандлы не попадают: каждое enum-значение атрибута сида имеет название на
+// всех языках реестра; названий самих определений сида в данных нет (они —
+// бандлы, TestSeedI18nCompleteness). Enum-значения параметров (ТКЕ, ряды
+// E) — нотация и названий не требуют.
+func TestSeedEnumNames(t *testing.T) {
+	snap, probs := catalog.ApplyCatalog(nil, seed.Catalog())
+	if len(probs) != 0 {
+		t.Fatalf("проблемы применения сидов: %v", probs)
+	}
+	for _, a := range snap.Attributes {
+		if a.Type != catalog.AttrEnum {
+			continue
+		}
+		for _, v := range a.EnumValues {
+			names := snap.NamesOf(catalog.NameAttributes, a.Code, v, catalog.NameField)
+			for _, l := range domain.Languages() {
+				if names[string(l)] == "" {
+					t.Errorf("%s = %q: нет названия на %s", a.Code, v, l)
+				}
+			}
+		}
+	}
+	for _, r := range snap.Names {
+		if r.Value == "" || r.Entity != catalog.NameAttributes {
+			t.Errorf("название вне enum-значений атрибутов: %+v", r)
 		}
 	}
 }

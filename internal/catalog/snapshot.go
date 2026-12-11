@@ -44,26 +44,42 @@ func (t ValueType) Numeric() bool {
 }
 
 // AttrType — тип значения атрибута (docs/plan/03-data-model.md §10):
-// text | text_list | bool | int | number | enum.
+// text | text_list | bool | int | number | enum, а также локализуемые
+// тексты ltext | ltext_list (D14: значение без языка либо варианты по
+// языкам — переводы хранятся строкой на язык).
 type AttrType string
 
 // Реестр типов значений атрибутов (DB-значения колонки value_type).
 const (
-	AttrText     AttrType = "text"
-	AttrTextList AttrType = "text_list"
-	AttrBool     AttrType = "bool"
-	AttrInt      AttrType = "int"
-	AttrNumber   AttrType = "number"
-	AttrEnum     AttrType = "enum"
+	AttrText      AttrType = "text"
+	AttrTextList  AttrType = "text_list"
+	AttrLText     AttrType = "ltext"
+	AttrLTextList AttrType = "ltext_list"
+	AttrBool      AttrType = "bool"
+	AttrInt       AttrType = "int"
+	AttrNumber    AttrType = "number"
+	AttrEnum      AttrType = "enum"
 )
 
 // Valid сообщает, входит ли тип атрибута в реестр.
 func (t AttrType) Valid() bool {
 	switch t {
-	case AttrText, AttrTextList, AttrBool, AttrInt, AttrNumber, AttrEnum:
+	case AttrText, AttrTextList, AttrLText, AttrLTextList, AttrBool, AttrInt, AttrNumber, AttrEnum:
 		return true
 	}
 	return false
+}
+
+// Localizable сообщает, принимает ли тип варианты по языкам (ltext,
+// ltext_list): текст для чтения, который может иметь переводы.
+func (t AttrType) Localizable() bool {
+	return t == AttrLText || t == AttrLTextList
+}
+
+// List сообщает, является ли значение списком элементов (text_list,
+// ltext_list).
+func (t AttrType) List() bool {
+	return t == AttrTextList || t == AttrLTextList
 }
 
 // ConditionMode — роль условия в наборе условий параметра: required
@@ -282,7 +298,8 @@ type KindRuleRef struct {
 // Snapshot — иммутабельный снимок каталога: все определения (классы,
 // системы обозначений и применимость, семейства, единицы, условия, группы,
 // параметры с применимостью/enum/наборами условий, атрибуты, именованные
-// правила и их привязка к классам). Заполняется транспортом (storage,
+// правила и их привязка к классам) и хранимые названия кодов, введённых
+// данными (D14). Заполняется транспортом (storage,
 // этап 3) либо применением каталога (ApplyCatalog); после заполнения
 // не мутирует — кэш заменяет снимок целиком по указателю
 // (docs/plan/01-architecture.md §2.2).
@@ -300,6 +317,11 @@ type Snapshot struct {
 	Attributes  []AttributeDef
 	Rules       []RuleDef
 	KindRules   []KindRuleRef
+
+	// Names — хранимые названия определений (таблица catalog_names) в
+	// каноническом порядке групп; названия кодов сида — бандлы
+	// internal/i18n, в снимок не попадают.
+	Names []NameRow
 
 	once sync.Once
 	idx  *snapshotIndex
@@ -574,7 +596,8 @@ func RowsEqual(a, b *Snapshot) bool {
 		rowsEqual(a.Parameters, b.Parameters,
 			func(r ParameterDef) string { return r.Code }, parametersEqual) &&
 		rowsEqual(a.Attributes, b.Attributes,
-			func(r AttributeDef) string { return r.Code }, attributesEqual)
+			func(r AttributeDef) string { return r.Code }, attributesEqual) &&
+		setsEqual(a.Names, b.Names)
 }
 
 // setsEqual — равенство множеств сравнимых строк (дубликаты в снимке
@@ -676,6 +699,7 @@ func (s *Snapshot) Clone() *Snapshot {
 		Attributes:  slices.Clone(s.Attributes),
 		Rules:       slices.Clone(s.Rules),
 		KindRules:   slices.Clone(s.KindRules),
+		Names:       slices.Clone(s.Names),
 	}
 	for i := range out.Parameters {
 		p := &out.Parameters[i]

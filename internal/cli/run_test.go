@@ -435,9 +435,10 @@ func TestCatalogCommands(t *testing.T) {
 		t.Fatalf("catalog import идентичного сида: код %d, %q, %q", code, stdout, stderr)
 	}
 
-	// Расширение каталога — новое определение применяется.
+	// Расширение каталога — новое определение применяется (новый код несёт
+	// название на en — правило импорта, D14).
 	extFile := filepath.Join(t.TempDir(), "ext.jsonc")
-	if err := os.WriteFile(extFile, []byte(`{"catalog": {"categories": [{"code": "choke"}]}}`), 0o644); err != nil {
+	if err := os.WriteFile(extFile, []byte(`{"catalog": {"categories": [{"code": "choke", "name": {"en": "choke"}}]}}`), 0o644); err != nil {
 		t.Fatalf("запись: %v", err)
 	}
 	stdout, stderr, code = run(t, "catalog", "import", extFile, "--db", db2)
@@ -589,16 +590,86 @@ func TestVariantAttributesCard(t *testing.T) {
 	if code != 0 || stderr != "" || !strings.Contains(stdout, "added: 1") {
 		t.Fatalf("import: код %d, %q, %q", code, stdout, stderr)
 	}
+	// Название enum-значения выводится в скобках за кодом (D14).
 	stdout, stderr, code = run(t, "info", "С2-44", "--lang", "ru", "--db", db)
 	if code != 0 || stderr != "" ||
 		!strings.Contains(stdout, "Исполнение «0.125 Вт»:") ||
-		!strings.Contains(stdout, "Атрибуты:\n    функциональная характеристика (закон изменения сопротивления): А") ||
+		!strings.Contains(stdout, "Атрибуты:\n    функциональная характеристика (закон изменения сопротивления): А (линейная)") ||
 		!strings.Contains(stdout, "корпус: минидип") {
 		t.Fatalf("info (ru): код %d, %q, %q", code, stdout, stderr)
 	}
 	stdout, _, code = run(t, "import", file, "--db", db)
 	if code != 0 || !strings.Contains(stdout, "unchanged: 1") {
 		t.Fatalf("повторный import: код %d, %q", code, stdout)
+	}
+}
+
+// TestLocalizedCardCLI — локализуемые значения (D14): info выводит вариант
+// по --lang; без перевода на запрошенный язык — откат (непереведённый
+// текст выводится на своём языке); catalog list показывает хранимые
+// названия введённых данными кодов.
+func TestLocalizedCardCLI(t *testing.T) {
+	db := testDB(t)
+	run(t, "init", "--db", db)
+	file := filepath.Join(t.TempDir(), "localized.jsonc")
+	body := `{
+		"transistors": [
+			{ "name": "МП39", "system": "other",
+				"attributes": { "description": { "ru": "низкочастотный", "en": "low-frequency" } },
+				"parameters": [ { "parameter": "hfe", "min": 20, "max": 50, "Vce": 5, "Ic": 5 } ] }
+		],
+		"resistors": [
+			{ "name": "С1-4",
+				"attributes": { "description": { "ru": "прецизионный" } },
+				"parameters": [ { "parameter": "Rnom", "min": 1, "max": 10 } ] }
+		]
+	}
+`
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatalf("запись файла: %v", err)
+	}
+	stdout, stderr, code := run(t, "import", file, "--db", db)
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "added: 2") {
+		t.Fatalf("import: код %d, %q, %q", code, stdout, stderr)
+	}
+	for _, c := range []struct{ lang, want, unwanted string }{
+		{"en", "low-frequency", "низкочастотный"},
+		{"ru", "низкочастотный", "low-frequency"},
+	} {
+		stdout, stderr, code = run(t, "info", "МП39", "--lang", c.lang, "--db", db)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, c.want) {
+			t.Fatalf("info (%s): код %d, %q, %q", c.lang, code, stdout, stderr)
+		}
+		if strings.Contains(stdout, c.unwanted) {
+			t.Fatalf("info (%s): выведен чужой язык %q: %q", c.lang, c.unwanted, stdout)
+		}
+	}
+	// Нет перевода на en — выводится имеющийся текст (откат), название
+	// enum-значения — по локали.
+	stdout, stderr, code = run(t, "info", "С1-4", "--lang", "en", "--db", db)
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "прецизионный") {
+		t.Fatalf("info (откат): код %d, %q, %q", code, stdout, stderr)
+	}
+
+	cat := filepath.Join(t.TempDir(), "cat.jsonc")
+	if err := os.WriteFile(cat, []byte(`{"catalog": {"units": [ { "code": "kV",
+		"name": { "en": "kilovolt", "ru": "киловольт" }, "symbol": { "en": "kV", "ru": "кВ" } } ] }}`), 0o600); err != nil {
+		t.Fatalf("запись каталога: %v", err)
+	}
+	stdout, stderr, code = run(t, "catalog", "import", cat, "--db", db)
+	if code != 0 || stderr != "" {
+		t.Fatalf("catalog import: код %d, %q, %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = run(t, "catalog", "list", "--lang", "ru", "--db", db)
+	if code != 0 || stderr != "" {
+		t.Fatalf("catalog list: код %d, %q, %q", code, stdout, stderr)
+	}
+	// Единицы в справку не выводятся; проверка хранимого названия — REST-
+	// эквивалент через карточку: параметр в kV в сиде отсутствует, поэтому
+	// имя кода проверяется экспортом каталога.
+	stdout, stderr, code = run(t, "catalog", "export", "--db", db)
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "киловольт") {
+		t.Fatalf("catalog export: код %d, %q", code, stdout)
 	}
 }
 
@@ -996,7 +1067,7 @@ func TestCatalogSubcommandFlagsStrict(t *testing.T) {
 	}
 	// Свои флаги работают.
 	cat := filepath.Join(t.TempDir(), "cat.jsonc")
-	if err := os.WriteFile(cat, []byte(`{"catalog": {"units": [ { "code": "kV" } ]}}`), 0o644); err != nil {
+	if err := os.WriteFile(cat, []byte(`{"catalog": {"units": [ { "code": "kV", "name": {"en": "kilovolt"} } ]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, stderr, code = run(t, "catalog", "import", cat, "--db", db, "--dry-run")

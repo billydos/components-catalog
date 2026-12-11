@@ -65,7 +65,36 @@ func (d *DB) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {
 	if snap.Attributes, err = loadAttributeDefs(ctx, tx); err != nil {
 		return nil, err
 	}
+	if snap.Names, err = loadNames(ctx, tx); err != nil {
+		return nil, err
+	}
 	return snap, nil
+}
+
+// loadNames читает хранимые названия определений каталога (D14) в
+// каноническом порядке групп и языков.
+func loadNames(ctx context.Context, q queryer) ([]catalog.NameRow, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT entity, code, value, field, lang, text_value FROM catalog_names`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []catalog.NameRow
+	for rows.Next() {
+		var r catalog.NameRow
+		var entity string
+		if err := rows.Scan(&entity, &r.Code, &r.Value, &r.Field, &r.Lang, &r.Text); err != nil {
+			return nil, err
+		}
+		r.Entity = catalog.NameEntity(entity)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	catalog.SortNames(out)
+	return out, nil
 }
 
 // nullableStr — NULL-колонка TEXT в строку (NULL — «не задано» — "").

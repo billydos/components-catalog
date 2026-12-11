@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -14,7 +15,9 @@ import (
 // docs/plan/04-module-functionality.md §4). Форма подразделов повторяет
 // catalog.Input; целостность определений (ссылки, типы, enum) проверяет
 // ApplyCatalog — единственная точка валидации метасхемы; здесь только
-// форма: типы ключей и известность подразделов.
+// форма: типы ключей и известность подразделов. Хранимые названия строк
+// (D14): name (symbol у units, description у designation_systems),
+// enum_names у parameters и attributes — объекты «код языка → строка».
 
 // catalogSubsections — подразделы секции catalog (порядок экспорта).
 var catalogSubsections = []string{
@@ -209,6 +212,119 @@ func (r *catReader) strSlice(v value, section, code, key string) ([]string, bool
 	return out, true
 }
 
+// Хранимые названия строк каталога (D14).
+
+// nameKeys — ключи названий подраздела: name — у любого именуемого
+// подраздела, symbol — только units, description — только
+// designation_systems; enum_names — у parameters и attributes (читается
+// отдельно — enumNames).
+func nameKeys(section string) []string {
+	switch section {
+	case "units":
+		return []string{"name", "symbol"}
+	case "designation_systems":
+		return []string{"name", "description"}
+	}
+	return []string{"name"}
+}
+
+// withNameKeys — список известных полей строки подраздела с ключами
+// названий (и enum_names у параметров и атрибутов).
+func withNameKeys(section string, keys ...string) []string {
+	keys = append(keys, nameKeys(section)...)
+	if section == "parameters" || section == "attributes" {
+		keys = append(keys, "enum_names")
+	}
+	return keys
+}
+
+// names читает названия строки именуемого подраздела: name (symbol,
+// description) — объект «код языка → непустая строка»; отсутствует либо
+// null — группа не меняется, {} — снимается. Ссылку названия на строку,
+// допустимость поля и язык реестра проверяет ApplyCatalog; здесь —
+// только форма. Названия возвращаются картой и попадают во вход только
+// вместе с годной строкой (addNames): сбойная строка не оставляет
+// названий.
+func (r *catReader) names(v value, section, code string) (map[catalog.NameKey]catalog.Localized, bool) {
+	var out map[catalog.NameKey]catalog.Localized
+	for _, field := range nameKeys(section) {
+		val, has := v.has(field)
+		if !has || val.kind == kindNull {
+			continue
+		}
+		lv, good := r.localized(val, domain.MsgImportCatalogFieldLocalized,
+			domain.MsgImportCatalogNameValue, rowName(section, code), field)
+		if !good {
+			return nil, false
+		}
+		if out == nil {
+			out = make(map[catalog.NameKey]catalog.Localized, 2)
+		}
+		out[catalog.NameKey{Entity: catalog.NameEntity(section), Code: code, Field: field}] = lv
+	}
+	return out, true
+}
+
+// enumNames читает названия enum-значений параметра либо атрибута:
+// {"<значение>": {"<язык>": "<название>"}}. Группа названий — одно
+// enum-значение: {"<значение>": {}} снимает его названия; отсутствует,
+// null либо {} — ничего не меняет.
+func (r *catReader) enumNames(v value, section, code string) (map[catalog.NameKey]catalog.Localized, bool) {
+	val, has := v.has("enum_names")
+	if !has || val.kind == kindNull {
+		return nil, true
+	}
+	if val.kind != kindObject {
+		r.fail(domain.MsgImportCatalogEnumNames, rowName(section, code))
+		return nil, false
+	}
+	out := make(map[catalog.NameKey]catalog.Localized, len(val.members))
+	for _, m := range val.members {
+		lv, good := r.localized(m.value, domain.MsgImportCatalogEnumNamesValue,
+			domain.MsgImportCatalogEnumNameValue, rowName(section, code), m.name)
+		if !good {
+			return nil, false
+		}
+		out[catalog.NameKey{
+			Entity: catalog.NameEntity(section), Code: code, Value: strings.TrimSpace(m.name), Field: catalog.NameField,
+		}] = lv
+	}
+	return out, true
+}
+
+// localized читает объект «код языка → непустая строка» ({} — пустая
+// карта: снять названия группы); objectMsg — сообщение не-объекта,
+// valueMsg — сообщение негодного значения языка; ключ поля попадает в
+// текст сообщений последним аргументом. Код языка не обрезается: код с
+// пробелами — неизвестный язык, его отвергает ApplyCatalog (смешение
+// «en» и « en » молча слило бы два варианта).
+func (r *catReader) localized(v value, objectMsg, valueMsg domain.MsgID, row any, key string) (catalog.Localized, bool) {
+	if v.kind != kindObject {
+		r.fail(objectMsg, row, key)
+		return nil, false
+	}
+	lv := make(catalog.Localized, len(v.members))
+	for _, m := range v.members {
+		if m.value.kind != kindString || strings.TrimSpace(m.value.str) == "" {
+			r.fail(valueMsg, row, key, m.name)
+			return nil, false
+		}
+		lv[m.name] = strings.TrimSpace(m.value.str)
+	}
+	return lv, true
+}
+
+// addNames вносит названия годной строки во вход.
+func (r *catReader) addNames(names map[catalog.NameKey]catalog.Localized) {
+	if len(names) == 0 {
+		return
+	}
+	if r.in.Names == nil {
+		r.in.Names = make(map[catalog.NameKey]catalog.Localized)
+	}
+	maps.Copy(r.in.Names, names)
+}
+
 func (r *catReader) readKinds(v value) {
 	rows, ok := r.rows("kinds", v)
 	if !ok {
@@ -216,9 +332,14 @@ func (r *catReader) readKinds(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "kinds", "", "code", false)
-		if !r.checkKeys("kinds", row, code, "code") {
+		if !r.checkKeys("kinds", row, code, withNameKeys("kinds", "code")...) {
 			continue
 		}
+		names, ok := r.names(row, "kinds", code)
+		if !ok {
+			continue
+		}
+		r.addNames(names)
 		r.in.Kinds = append(r.in.Kinds, catalog.KindDef{Code: domain.Kind(code)})
 	}
 }
@@ -230,9 +351,14 @@ func (r *catReader) readSystems(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "designation_systems", "", "code", false)
-		if !r.checkKeys("designation_systems", row, code, "code") {
+		if !r.checkKeys("designation_systems", row, code, withNameKeys("designation_systems", "code")...) {
 			continue
 		}
+		names, ok := r.names(row, "designation_systems", code)
+		if !ok {
+			continue
+		}
+		r.addNames(names)
 		r.in.Systems = append(r.in.Systems, catalog.SystemDef{Code: domain.System(code)})
 	}
 }
@@ -267,9 +393,14 @@ func (r *catReader) readUnits(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "units", "", "code", false)
-		if !r.checkKeys("units", row, code, "code") {
+		if !r.checkKeys("units", row, code, withNameKeys("units", "code")...) {
 			continue
 		}
+		names, ok := r.names(row, "units", code)
+		if !ok {
+			continue
+		}
+		r.addNames(names)
 		r.in.Units = append(r.in.Units, catalog.UnitDef{Code: code})
 	}
 }
@@ -281,9 +412,14 @@ func (r *catReader) readCategories(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "categories", "", "code", false)
-		if !r.checkKeys("categories", row, code, "code") {
+		if !r.checkKeys("categories", row, code, withNameKeys("categories", "code")...) {
 			continue
 		}
+		names, ok := r.names(row, "categories", code)
+		if !ok {
+			continue
+		}
+		r.addNames(names)
 		r.in.Categories = append(r.in.Categories, catalog.CategoryDef{Code: code})
 	}
 }
@@ -295,9 +431,14 @@ func (r *catReader) readSourceTypes(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "source_types", "", "code", false)
-		if !r.checkKeys("source_types", row, code, "code") {
+		if !r.checkKeys("source_types", row, code, withNameKeys("source_types", "code")...) {
 			continue
 		}
+		names, ok := r.names(row, "source_types", code)
+		if !ok {
+			continue
+		}
+		r.addNames(names)
 		r.in.SourceTypes = append(r.in.SourceTypes, catalog.SourceTypeDef{Code: code})
 	}
 }
@@ -309,7 +450,11 @@ func (r *catReader) readConditions(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "conditions", "", "code", false)
-		if !r.checkKeys("conditions", row, code, "code", "unit", "allow_negative") {
+		if !r.checkKeys("conditions", row, code, withNameKeys("conditions", "code", "unit", "allow_negative")...) {
+			continue
+		}
+		names, ok := r.names(row, "conditions", code)
+		if !ok {
 			continue
 		}
 		unit, ok := r.str(row, "conditions", code, "unit", false)
@@ -320,6 +465,7 @@ func (r *catReader) readConditions(v value) {
 		if !ok {
 			continue
 		}
+		r.addNames(names)
 		r.in.Conditions = append(r.in.Conditions, catalog.ConditionDef{
 			Code: code, Unit: unit, AllowNegative: neg,
 		})
@@ -333,7 +479,11 @@ func (r *catReader) readGroups(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "parameter_groups", "", "code", false)
-		if !r.checkKeys("parameter_groups", row, code, "code", "section", "sort_order") {
+		if !r.checkKeys("parameter_groups", row, code, withNameKeys("parameter_groups", "code", "section", "sort_order")...) {
+			continue
+		}
+		names, ok := r.names(row, "parameter_groups", code)
+		if !ok {
 			continue
 		}
 		section, ok := r.str(row, "parameter_groups", code, "section", true)
@@ -344,6 +494,7 @@ func (r *catReader) readGroups(v value) {
 		if !ok {
 			continue
 		}
+		r.addNames(names)
 		r.in.Groups = append(r.in.Groups, catalog.GroupDef{
 			Code: code, SectionName: section, SortOrder: sortOrder,
 		})
@@ -357,9 +508,17 @@ func (r *catReader) readParameters(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "parameters", "", "code", false)
-		if !r.checkKeys("parameters", row, code,
+		if !r.checkKeys("parameters", row, code, withNameKeys("parameters",
 			"code", "group", "unit", "value_type", "kinds", "enum_values",
-			"condition_sets", "ceiling", "allow_negative", "rule", "priority", "sort_order", "is_active") {
+			"condition_sets", "ceiling", "allow_negative", "rule", "priority", "sort_order", "is_active")...) {
+			continue
+		}
+		names, ok := r.names(row, "parameters", code)
+		if !ok {
+			continue
+		}
+		enumNames, ok := r.enumNames(row, "parameters", code)
+		if !ok {
 			continue
 		}
 		p := catalog.ParameterDef{Code: code}
@@ -434,6 +593,8 @@ func (r *catReader) readParameters(v value) {
 		} else {
 			continue
 		}
+		r.addNames(names)
+		r.addNames(enumNames)
 		r.in.Parameters = append(r.in.Parameters, p)
 	}
 }
@@ -445,9 +606,17 @@ func (r *catReader) readAttributes(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "attributes", "", "code", false)
-		if !r.checkKeys("attributes", row, code,
+		if !r.checkKeys("attributes", row, code, withNameKeys("attributes",
 			"code", "group", "type", "unit", "kinds", "enum_values",
-			"rule", "sort_order", "is_active") {
+			"rule", "sort_order", "is_active")...) {
+			continue
+		}
+		names, ok := r.names(row, "attributes", code)
+		if !ok {
+			continue
+		}
+		enumNames, ok := r.enumNames(row, "attributes", code)
+		if !ok {
 			continue
 		}
 		a := catalog.AttributeDef{Code: code}
@@ -499,6 +668,8 @@ func (r *catReader) readAttributes(v value) {
 		} else {
 			a.Active = true
 		}
+		r.addNames(names)
+		r.addNames(enumNames)
 		r.in.Attributes = append(r.in.Attributes, a)
 	}
 }
@@ -510,9 +681,14 @@ func (r *catReader) readRules(v value) {
 	}
 	for _, row := range rows {
 		code, _ := r.str(row, "validation_rules", "", "code", false)
-		if !r.checkKeys("validation_rules", row, code, "code") {
+		if !r.checkKeys("validation_rules", row, code, withNameKeys("validation_rules", "code")...) {
 			continue
 		}
+		names, ok := r.names(row, "validation_rules", code)
+		if !ok {
+			continue
+		}
+		r.addNames(names)
 		r.in.Rules = append(r.in.Rules, catalog.RuleDef{Code: code})
 	}
 }

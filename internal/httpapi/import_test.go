@@ -155,9 +155,10 @@ func TestImportReport(t *testing.T) {
 	}
 
 	// Блок catalog строками до записей — каталог применяется (запись
-	// уже импортирована выше — Skipped).
+	// уже импортирована выше — Skipped); новый код несёт название на en
+	// (правило импорта, D14).
 	status, body, _ = doImport(t, srv, "", ndjsonCT,
-		"{\"catalog\": {\"attributes\": [{\"code\": \"leadFree\", \"type\": \"bool\"}]}}\n"+
+		"{\"catalog\": {\"attributes\": [{\"code\": \"leadFree\", \"type\": \"bool\", \"name\": {\"en\": \"lead-free\"}}]}}\n"+
 			"{\"transistors\": {\"name\": \"ГТ109Г\"}}\n")
 	if status != http.StatusOK {
 		t.Fatalf("статус: %d, тело %s", status, body)
