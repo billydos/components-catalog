@@ -100,16 +100,19 @@ func TestParameterFacets(t *testing.T) {
 			}
 			addFacetDevice(t, db, "R1", []ParamValue{
 				pv("hfe", f(10), f(20), nil, nil),
-				pv("case", nil, nil, nil, s("A")),
+				pv("case", nil, nil, nil, s("z")),
 			})
 			addFacetDevice(t, db, "R2", []ParamValue{
 				pv("hfe", nil, nil, f(15), nil),
-				pv("case", nil, nil, nil, s("A")),
+				pv("case", nil, nil, nil, s("z")),
 			})
 			// at_least: только нижняя граница — верхнюю не поднимает.
 			addFacetDevice(t, db, "R3", []ParamValue{
 				pv("hfe", f(100), nil, nil, nil),
 				pv("case", nil, nil, nil, s("B")),
+			})
+			addFacetDevice(t, db, "R4", []ParamValue{
+				pv("case", nil, nil, nil, s("a")),
 			})
 			// Запись другого класса — в агрегаты резисторов не входит.
 			addCap := func(designation string, min, max float64) {
@@ -165,13 +168,13 @@ func TestParameterFacets(t *testing.T) {
 				t.Fatalf("параметров с текстом: %d, ожидался 1: %+v", len(freqs), freqs)
 			}
 			cases := freqs["case"]
-			if len(cases) != 2 {
+			if len(cases) != 3 {
 				t.Fatalf("значений case: %+v", cases)
 			}
-			// Порядок — по убыванию частоты, затем по тексту: A (2 записи)
-			// раньше B (1); каждая запись считается один раз.
-			if cases[0].Text != "A" || cases[0].Devices != 2 ||
-				cases[1].Text != "B" || cases[1].Devices != 1 {
+			// Самое частое значение z идёт первым, при равной частоте B идёт перед a.
+			if cases[0].Text != "z" || cases[0].Devices != 2 ||
+				cases[1].Text != "B" || cases[1].Devices != 1 ||
+				cases[2].Text != "a" || cases[2].Devices != 1 {
 				t.Fatalf("частоты case: %+v", cases)
 			}
 			if freqs := facetFreqs(t, db, "capacitor"); len(freqs) != 0 {

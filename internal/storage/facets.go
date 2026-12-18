@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
 
 	"github.com/billydos/components-catalog/internal/domain"
 )
@@ -45,8 +47,7 @@ SELECT pv.parameter_code,
 FROM parameter_values pv
 JOIN devices d ON d.id = pv.device_id
 WHERE d.kind_code = @kind
-GROUP BY pv.parameter_code
-ORDER BY pv.parameter_code`,
+GROUP BY pv.parameter_code`,
 		map[string]any{"kind": string(kind)})
 	if err != nil {
 		return nil, err
@@ -76,15 +77,14 @@ ORDER BY pv.parameter_code`,
 // ParameterValueFreqs — частоты текстовых значений параметров класса:
 // GROUP BY (parameter_code, value_text), счётчик — число записей класса
 // (COUNT(DISTINCT d.id)); порядок значений параметра — по убыванию
-// частоты, затем по тексту (детерминированный порядок фасета).
+// частоты, затем побайтово по тексту, независимо от локали СУБД.
 func (t *Tx) ParameterValueFreqs(ctx context.Context, kind domain.Kind) (map[string][]ParamValueFreq, error) {
 	rows, err := t.query(ctx, `
 SELECT pv.parameter_code, pv.value_text, COUNT(DISTINCT d.id)
 FROM parameter_values pv
 JOIN devices d ON d.id = pv.device_id
 WHERE d.kind_code = @kind AND pv.value_text IS NOT NULL
-GROUP BY pv.parameter_code, pv.value_text
-ORDER BY pv.parameter_code, COUNT(DISTINCT d.id) DESC, pv.value_text`,
+GROUP BY pv.parameter_code, pv.value_text`,
 		map[string]any{"kind": string(kind)})
 	if err != nil {
 		return nil, err
@@ -99,5 +99,13 @@ ORDER BY pv.parameter_code, COUNT(DISTINCT d.id) DESC, pv.value_text`,
 		}
 		out[code] = append(out[code], ParamValueFreq{Text: text, Devices: n})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, values := range out {
+		slices.SortFunc(values, func(a, b ParamValueFreq) int {
+			return cmp.Or(cmp.Compare(b.Devices, a.Devices), cmp.Compare(a.Text, b.Text))
+		})
+	}
+	return out, nil
 }

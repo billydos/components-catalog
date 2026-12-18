@@ -119,6 +119,10 @@ paths:
         table columns. Display strings (`name`, descriptions, unit
         names and symbols) are filled per the request locale.
 
+        The API compares definition codes and enum values by their UTF-8
+        bytes, regardless of the database locale. Groups are sorted by
+        `sort_order`, then by code.
+
         The attribute `type` may be `ltext` or `ltext_list`: a reading
         text with language variants. Parameter and attribute
         definitions with enum values carry an optional `value_names`
@@ -184,8 +188,9 @@ paths:
         parameters that still have data left after the catalog changed
         their applicability.
 
-        The parameter order is alphabetical by code, as in `/catalog`.
-        The values are ordered by descending frequency, then by text.
+        Parameters follow the same bytewise code order as in `/catalog`.
+        Values appear in descending order of frequency. Equal frequencies
+        are resolved by comparing the UTF-8 bytes of the values.
 
         The facet representation is cacheable. The `ETag` is derived
         from `catalog_revision` (parameter applicability),
