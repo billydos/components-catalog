@@ -160,7 +160,3 @@ git ls-files -z --cached --others --exclude-standard -- '*.go' | xargs -0 gofmt 
 
 - База — stdlib. Внешние: `modernc.org/sqlite`, `jackc/pgx/v5`, `tailscale/hujson`, `goccy/go-yaml`, `golang.org/x/sys` (только `qa/runner`: hostinfo на darwin — sysctl, на windows — реестр; pure Go, без cgo). CLI внешних библиотек не использует: разбор аргументов, справка, тексты ошибок и коды выхода — собственный код `internal/cli`.
 - Новая зависимость допустима, если: pure Go без cgo, минимум транзитивных, живое сопровождение, заменяет самописный разбор или существенно сокращает код. Граница библиотеки — лексика/синтаксис формата; семантика секций, порядок ключей и русские тексты ошибок — только в `internal/importer`.
-
-## Коммиты
-
-Conventional Commits `type(scope)`, заголовок на английском; атомарность — одно смысловое изменение на коммит (см. `.agents/skills/git-commits/SKILL.md`).
