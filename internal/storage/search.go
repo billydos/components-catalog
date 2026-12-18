@@ -354,6 +354,16 @@ func orderJoinClause(sorts []SortKey, ids []int64, w *whereBuilder) (joins, orde
 // доменной ошибкой — диалекты расходятся в их трактовке (postgres — ошибка
 // протокола, sqlite молча «без лимита»).
 func (d *DB) Search(ctx context.Context, r SearchRequest) ([]SearchItemRow, int, error) {
+	tx, err := d.BeginReadOnly(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck — транзакция чтения
+	return tx.Search(ctx, r)
+}
+
+// Search читает страницу и поля обозначений в текущей транзакции.
+func (tx *Tx) Search(ctx context.Context, r SearchRequest) ([]SearchItemRow, int, error) {
 	if r.Limit < 0 || r.Offset < 0 {
 		return nil, 0, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgStoragePageInvalid, r.Limit, r.Offset)
@@ -369,7 +379,7 @@ func (d *DB) Search(ctx context.Context, r SearchRequest) ([]SearchItemRow, int,
 	}
 	query := `SELECT d.id, d.kind_code, d.system_code, d.designation, COUNT(*) OVER()
 ` + from + clause + order + ` LIMIT @limit OFFSET @offset`
-	rows, err := d.query(ctx, query, w.names)
+	rows, err := tx.query(ctx, query, w.names)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -392,14 +402,14 @@ func (d *DB) Search(ctx context.Context, r SearchRequest) ([]SearchItemRow, int,
 	rows.Close()
 
 	if len(out) == 0 {
-		if err := d.queryRow(ctx,
+		if err := tx.queryRow(ctx,
 			`SELECT COUNT(*) FROM devices d`+clause, w.names).Scan(&total); err != nil {
 			return nil, 0, err
 		}
 	}
 
 	if len(out) > 0 {
-		if err := d.loadSearchFields(ctx, out); err != nil {
+		if err := tx.loadSearchFields(ctx, out); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -407,13 +417,13 @@ func (d *DB) Search(ctx context.Context, r SearchRequest) ([]SearchItemRow, int,
 }
 
 // loadSearchFields дозагружает поля разбора обозначений страницы результатов.
-func (d *DB) loadSearchFields(ctx context.Context, items []SearchItemRow) error {
+func (tx *Tx) loadSearchFields(ctx context.Context, items []SearchItemRow) error {
 	ids := make([]int64, len(items))
 	for i, it := range items {
 		ids[i] = it.ID
 	}
 	args := make(map[string]any, len(items))
-	rows, err := d.query(ctx, `
+	rows, err := tx.query(ctx, `
 SELECT device_id, field, text_value, num_value
 FROM device_designation_fields WHERE device_id IN `+inList("sid", ids, args)+`
 ORDER BY device_id, field`, args)

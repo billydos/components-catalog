@@ -29,6 +29,12 @@ const (
 	MsgKindAmbiguousMismatch    MsgID = "kind_ambiguous_mismatch"
 	MsgKindRequired             MsgID = "kind_required"
 
+	MsgAmbiguousDictionaryName MsgID = "ambiguous_dictionary_name"
+
+	MsgEngineAttrConflictingValues MsgID = "engine_attr_conflicting_values"
+
+	MsgImportEnumNameDuplicate MsgID = "import_enum_name_duplicate"
+
 	MsgEmptyDesignation MsgID = "empty_designation"
 
 	MsgScannerExpected   MsgID = "scanner_expected"
@@ -210,6 +216,7 @@ const (
 	MsgMetaAttrTypeChange             MsgID = "meta_attr_type_change"
 	MsgMetaNameNoRow                  MsgID = "meta_name_no_row"
 	MsgMetaNameField                  MsgID = "meta_name_field"
+	MsgMetaEnumValueInvalid           MsgID = "meta_enum_value_invalid"
 	MsgMetaNameEnumValue              MsgID = "meta_name_enum_value"
 	MsgMetaNameDictionaryCode         MsgID = "meta_name_dictionary_code"
 	MsgMetaNameLanguage               MsgID = "meta_name_language"
@@ -670,6 +677,12 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgKindAmbiguousMismatch:    {},
 	MsgKindRequired:             {},
 
+	MsgAmbiguousDictionaryName: {},
+
+	MsgEngineAttrConflictingValues: {},
+
+	MsgImportEnumNameDuplicate: {},
+
 	MsgEmptyDesignation: {},
 
 	MsgScannerExpected:   {},
@@ -849,6 +862,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgMetaNameNoRow:                      {},
 	MsgMetaNameField:                      {},
 	MsgMetaNameDictionaryCode:             {},
+	MsgMetaEnumValueInvalid:               {},
 	MsgMetaNameEnumValue:                  {},
 	MsgMetaNameLanguage:                   {},
 	MsgMetaNameEmpty:                      {},

@@ -983,7 +983,6 @@ func TestSearchErrors(t *testing.T) {
 		// формы значения — более точная диагностика (400 сохраняется).
 		{"kind=transistor&attr.polarized=1", "attribute_not_applicable",
 			"attribute «polarized» is not applicable to kind transistor"},
-		{"attr.structure=1967", "validation_failed", "attribute filter «structure»: a text value is expected"},
 		{"par.hfe.avg=5", "validation_failed", "unknown query parameter «par.hfe.avg»"},
 		{"limit=0", "validation_failed", "parameter limit: an integer from 1 to 200 is expected"},
 		{"limit=201", "validation_failed", "parameter limit: an integer from 1 to 200 is expected"},

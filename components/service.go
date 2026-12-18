@@ -8,6 +8,7 @@ import (
 
 type (
 	Services           = service.Services
+	ReadView           = service.ReadView
 	DeviceService      = service.DeviceService
 	DesignationService = service.DesignationService
 	CatalogService     = service.CatalogService

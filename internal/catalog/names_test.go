@@ -261,7 +261,7 @@ func TestCheckImportNames(t *testing.T) {
 }
 
 // Усечение enum-списка атрибута с хранимыми названиями значений — один
-// шаг и по сервисному пути (FillDefaults → ApplyCatalog → запись):
+// шаг и по сервисному пути (ApplyCatalog → FillDefaults → запись):
 // названия выбывшего значения уходят из снимка и из строк записи.
 func TestApplyNamesEnumTrimOneStep(t *testing.T) {
 	base := seedSnapshot(t)
@@ -282,7 +282,7 @@ func TestApplyNamesEnumTrimOneStep(t *testing.T) {
 	}
 	trim := catalog.Input{Attributes: []catalog.AttributeDef{coating("enamel")}}
 	filled := catalog.FillDefaults(out, trim)
-	next, probs := catalog.ApplyCatalog(out, filled)
+	next, probs := catalog.ApplyCatalog(out, trim)
 	if len(probs) != 0 {
 		t.Fatalf("усечение с названиями значений отвергнуто: %v", messages(probs))
 	}
@@ -309,6 +309,10 @@ func TestApplyNamesEnumTrimOneStep(t *testing.T) {
 	}
 	if _, probs := catalog.ApplyCatalog(next, typo); len(probs) != 1 || probs[0].MsgID != domain.MsgMetaNameEnumValue {
 		t.Errorf("опечатка в enum_names: %v", messages(probs))
+	}
+	typo.Names[catalog.EnumValueName(catalog.NameAttributes, "coating", "enamell")] = catalog.Localized{}
+	if _, probs := catalog.ApplyCatalog(next, typo); len(probs) != 1 || probs[0].MsgID != domain.MsgMetaNameEnumValue {
+		t.Errorf("очистка неизвестного значения: %v", messages(probs))
 	}
 }
 
@@ -614,5 +618,26 @@ func TestCloneNames(t *testing.T) {
 	clone.Names[0].Text = "changed"
 	if snap.Names[0].Text != "kilovolt" {
 		t.Fatal("Clone разделил срез названий")
+	}
+}
+
+// Совпадение на двух языках одного кода однозначно. Название разных
+// кодов неоднозначно даже при совпадении на разных языках.
+func TestNameAmbiguity(t *testing.T) {
+	snap := &catalog.Snapshot{Categories: []catalog.CategoryDef{{Code: "a"}, {Code: "b"}, {Code: "c"}}}
+	for code, group := range map[string]catalog.Localized{
+		"a": {"en": "Shared", "ru": "b"}, "b": {"ru": "Shared"}, "c": {"en": "Common", "ru": "Common"},
+	} {
+		for lang, text := range group {
+			snap.Names = append(snap.Names, catalog.NameRow{Entity: catalog.NameCategories, Code: code, Field: catalog.NameField, Lang: lang, Text: text})
+		}
+	}
+	if _, ok := snap.CodeByName(catalog.NameCategories, "Shared", snap.CategoryCodes()); ok {
+		t.Fatal("неоднозначное название принято")
+	}
+	for input, want := range map[string]string{"b": "b", "Common": "c"} {
+		if code, err := snap.CanonicalFilter("category", input); err != nil || code != want {
+			t.Errorf("%s: %s, %v", input, code, err)
+		}
 	}
 }

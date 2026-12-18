@@ -1266,3 +1266,20 @@ func TestMigrateCommand(t *testing.T) {
 
 // migrateStepLineRE — строка шага плана dry-run («N: описание»).
 var migrateStepLineRE = regexp.MustCompile(`(?m)^\s*\d+: `)
+
+func TestAmbiguousCategory(t *testing.T) {
+	db := testDB(t)
+	file := filepath.Join(t.TempDir(), "categories.jsonc")
+	body := `{"catalog":{"categories":[{"code":"testA","name":{"en":"A","ru":"Общая"}},
+ {"code":"testB","name":{"en":"B","ru":"Общая"}}]}}`
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := run(t, "catalog", "import", file, "--db", db); code != 0 {
+		t.Fatal(stderr)
+	}
+	_, stderr, code := run(t, "list", "--db", db, "--lang", "ru", "--category", "Общая")
+	if code != 1 || !strings.Contains(stderr, "название «Общая» неоднозначно, укажите один из кодов testA, testB") {
+		t.Fatalf("код %d: %s", code, stderr)
+	}
+}

@@ -37,8 +37,8 @@ func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error
 // не пишет и ревизию не двигает (идемпотентность, как Skipped у записей
 // и определений источников). Вердикт «нет изменений» перепроверяется
 // свежей ревизией: параллельный писатель между чтением снимка и решением
-// не даёт устаревшего пропуска (единственный контролируемый ретрай —
-// по образцу записей устройств). Правило импорта (D14, D15): при создании кода
+// не даёт устаревшего пропуска. При конфликте ревизий повторяем слияние
+// с исходным входом. Правило импорта (D14, D15): при создании кода
 // и замене названия требуется name.en (CheckImportNames). Полноту
 // названий при сидировании проверяет тест.
 func (s *CatalogService) Import(ctx context.Context, in catalog.Input) (bool, error) {
@@ -59,15 +59,17 @@ const (
 
 // importCatalog — общий путь импорта каталога (режимы — catalogImportMode).
 func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mode catalogImportMode) (bool, error) {
-	for attempt := 0; ; attempt++ {
+	for {
 		cur, err := s.app.cache.Snapshot(ctx)
 		if err != nil {
 			return false, err
 		}
-		// Записываются те же строки, что валидировались: незаданные sort_order
-		// и градации priority доопределяются из снимка до ApplyCatalog.
-		filled := catalog.FillDefaults(cur, in)
-		out, problems := catalog.ApplyCatalog(cur, filled)
+		if mode == catalogImportSeed && len(cur.Kinds) != 0 {
+			return false, nil
+		}
+		// Проверяем исходный вход до добавления пустых групп для удаления
+		// названий выбывших enum-значений.
+		out, problems := catalog.ApplyCatalog(cur, in)
 		if len(problems) > 0 {
 			return false, problems[0].Err()
 		}
@@ -83,33 +85,41 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 			if err != nil {
 				return false, err
 			}
-			if rev != cur.Revision && attempt == 0 {
-				// Снимок обновляется после перечитывания ревизии: каталог
-				// писал конкурент — решение пересчитывается по свежему
-				// состоянию. Повторный дрейф — гонка ничтожного окна,
-				// вердикт принимается.
-				s.app.cache.Invalidate()
-				continue
+			if rev == cur.Revision {
+				return false, nil
 			}
-			return false, nil
+			continue
 		}
-		tx, err := s.app.db.Begin(ctx)
+		changed, err := s.writeCatalog(ctx, cur.Revision, catalog.FillDefaults(cur, in))
 		if err != nil {
 			return false, err
 		}
-		defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
-		if err := tx.WriteCatalog(ctx, filled); err != nil {
-			return false, err
-		}
-		if err := tx.BumpCatalogRevision(ctx); err != nil {
-			return false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return false, err
-		}
 		s.app.cache.Invalidate()
-		return true, nil
+		if changed {
+			return true, nil
+		}
 	}
+}
+
+// writeCatalog проверяет ревизию первым оператором транзакции. При конфликте
+// освобождает соединение до повторного чтения снимка (важно для SQLite).
+func (s *CatalogService) writeCatalog(ctx context.Context, revision int64, filled catalog.Input) (bool, error) {
+	tx, err := s.app.db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+	ok, err := tx.TryBumpCatalogRevision(ctx, revision)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := tx.WriteCatalog(ctx, filled); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Search выполняет поиск: подстрока обозначения, фильтр по набору id
@@ -122,15 +132,22 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 // в пределах одного исполнения
 // (docs/plan/04-module-functionality.md §1.1).
 func (s *DeviceService) Search(ctx context.Context, q SearchQuery) (SearchPage, error) {
-	snap, err := s.app.cache.Snapshot(ctx)
+	view, err := s.app.ReadView(ctx)
 	if err != nil {
 		return SearchPage{}, err
 	}
+	defer view.Close()
+	return view.Search(ctx, q)
+}
+
+// Search читает страницу, поля и колонки значений по одному снимку базы.
+func (rv *ReadView) Search(ctx context.Context, q SearchQuery) (SearchPage, error) {
+	snap := rv.Snapshot
 	req, err := buildSearchRequest(snap, q)
 	if err != nil {
 		return SearchPage{}, err
 	}
-	rows, total, err := s.app.db.Search(ctx, req)
+	rows, total, err := rv.tx.Search(ctx, req)
 	if err != nil {
 		return SearchPage{}, err
 	}
@@ -157,7 +174,7 @@ func (s *DeviceService) Search(ctx context.Context, q SearchQuery) (SearchPage, 
 		page.Items = append(page.Items, item)
 	}
 	if len(q.Values) > 0 && len(page.Items) > 0 {
-		if err := s.attachSearchValues(ctx, snap, q.Values, page.Items); err != nil {
+		if err := rv.attachSearchValues(ctx, q.Values, page.Items); err != nil {
 			return SearchPage{}, err
 		}
 	}
@@ -166,11 +183,8 @@ func (s *DeviceService) Search(ctx context.Context, q SearchQuery) (SearchPage, 
 
 // attachSearchValues — пакетная проекция колонок значений в строки
 // страницы: одним чтением по id страницы × запрошенные коды (без сборки
-// карточек целиком — N+1 внутри модуля не возникает), в транзакции чтения
-// (снимок един для чтений значений и атрибутов проекции; сама страница
-// ищется db.Search вне её — как у карточек, конкурентная запись меняет
-// данные между поиском и проекцией не атомарно).
-func (s *DeviceService) attachSearchValues(ctx context.Context, snap *catalog.Snapshot,
+// карточек целиком) в транзакции страницы.
+func (rv *ReadView) attachSearchValues(ctx context.Context,
 	cols []ValueColumn, items []SearchItem) error {
 	ids := make([]int64, len(items))
 	for i := range items {
@@ -185,11 +199,8 @@ func (s *DeviceService) attachSearchValues(ctx context.Context, snap *catalog.Sn
 			paramCodes = append(paramCodes, col.Code)
 		}
 	}
-	tx, err := s.app.db.BeginReadOnly(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck — откат транзакции чтения
+	tx := rv.tx
+	var err error
 	var values map[int64][]storage.ValueRow
 	if len(paramCodes) > 0 {
 		if values, err = tx.LoadValuesByIDsCodes(ctx, ids, paramCodes); err != nil {
@@ -226,7 +237,7 @@ func (s *DeviceService) attachSearchValues(ctx context.Context, snap *catalog.Sn
 		}
 	}
 	for i := range items {
-		items[i].Values = projectSearchValues(snap, cols, values[items[i].ID],
+		items[i].Values = projectSearchValues(rv.Snapshot, cols, values[items[i].ID],
 			attrs[items[i].ID], variantAttrsByDevice[items[i].ID])
 	}
 	return nil
@@ -438,7 +449,14 @@ func attrSearchValue(col ValueColumn, snap *catalog.Snapshot, attrs, variantAttr
 	if v.Text == nil && v.Localized == nil {
 		return SearchValue{}, false // текстов нет — элемента нет
 	}
-	return SearchValue{Column: col, Value: v}, true
+	result := SearchValue{Column: col, Value: v}
+	if len(rows) > 1 && def.Type.Localizable() {
+		result.VariantAttributes = make([]CardAttribute, 0, len(rows))
+		for _, row := range rows {
+			result.VariantAttributes = append(result.VariantAttributes, cardAttribute(def.Type, row))
+		}
+	}
+	return result, true
 }
 
 // ValidateSearch проверяет поисковый запрос по каталогу (класс, система,
@@ -451,6 +469,12 @@ func (s *DeviceService) ValidateSearch(ctx context.Context, q SearchQuery) error
 		return err
 	}
 	_, err = buildSearchRequest(snap, q)
+	return err
+}
+
+// ValidateSearch проверяет фильтры по каталогу текущей транзакции до проверки ETag.
+func (rv *ReadView) ValidateSearch(q SearchQuery) error {
+	_, err := buildSearchRequest(rv.Snapshot, q)
 	return err
 }
 

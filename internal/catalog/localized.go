@@ -50,30 +50,3 @@ func findLocalized(variants []LocalizedText, lang string) (LocalizedText, bool) 
 	}
 	return LocalizedText{}, false
 }
-
-// SameLocalized — равенство вариантов по языку и текстам (сравнение
-// состояния записи: порядок вариантов и элементов значим). Форма варианта
-// не значима: Text и список из одного элемента — одно и то же (хранение
-// читает каждый вариант списком строк).
-func SameLocalized(a, b []LocalizedText) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Lang != b[i].Lang || !slices.Equal(localizedTexts(a[i]), localizedTexts(b[i])) {
-			return false
-		}
-	}
-	return true
-}
-
-// localizedTexts — тексты варианта: Texts, либо единственный Text.
-func localizedTexts(v LocalizedText) []string {
-	if v.Texts != nil {
-		return v.Texts
-	}
-	if v.Text != nil {
-		return []string{*v.Text}
-	}
-	return nil
-}

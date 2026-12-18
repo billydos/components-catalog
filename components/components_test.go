@@ -80,7 +80,24 @@ func runFacadeContract(t *testing.T, factory facadeConfig) {
 	defer app.Close() //nolint:errcheck — закрытие в тесте
 
 	// Импорт файла наполнения и идемпотентность повторного прогона.
+	// Снимок открыт до импорта. На SQLite и PostgreSQL поиск и статистика
+	// должны видеть прежнее состояние, пока снимок открыт.
+	view, err := app.ReadView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rep, err := app.Importer.Import(ctx, strings.NewReader(fillJSONC), "fill.jsonc", false)
+	func() {
+		defer view.Close()
+		page, err := view.Search(ctx, components.SearchQuery{Kind: components.KindTransistor})
+		if err != nil || page.Total != 0 {
+			t.Fatalf("поиск в снимке: %+v, %v", page, err)
+		}
+		stats, err := view.ParameterStats(ctx, components.KindTransistor)
+		if err != nil || stats.DataRevision != view.DataRevision || len(stats.Parameters) != 0 {
+			t.Fatalf("статистика в снимке: %+v, %v", stats, err)
+		}
+	}()
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}

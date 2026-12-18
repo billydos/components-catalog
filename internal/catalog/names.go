@@ -292,11 +292,18 @@ func appendNameRows(out []NameRow, key NameKey, lv Localized) []NameRow {
 // и enum-значение допустимы для объекта, языки входят в реестр, тексты
 // непусты.
 func validateNames(in Input) []Problem {
+	var probs []Problem
 	rows := make(map[NameObject]nameRow, len(in.Names))
 	for _, r := range nameObjects(&in) {
 		rows[r.NameObject] = r
+		// Экспорт делает каждое значение ключом enum_names. Пустой ключ
+		// занят названием определения, а по краям ключей импорт убирает пробелы.
+		for _, value := range r.enums {
+			if value == "" || value != strings.TrimSpace(value) {
+				probs = append(probs, metaProblem(domain.MsgMetaEnumValueInvalid, r.Code, value))
+			}
+		}
 	}
-	var probs []Problem
 	for _, key := range slices.SortedFunc(maps.Keys(in.Names), CompareNameKeys) {
 		if !nameFieldValid(key.Entity, key.Value, key.Field) {
 			probs = append(probs, metaProblem(domain.MsgMetaNameField,
@@ -316,7 +323,7 @@ func validateNames(in Input) []Problem {
 					string(key.Entity), key.Code))
 				continue
 			}
-			if key.Value != "" && len(in.Names[key]) > 0 && !slices.Contains(row.enums, key.Value) {
+			if key.Value != "" && !slices.Contains(row.enums, key.Value) {
 				probs = append(probs, metaProblem(domain.MsgMetaNameEnumValue,
 					key.Code, key.Value))
 				continue
@@ -524,29 +531,75 @@ func (s *Snapshot) NamesOf(key NameKey) Localized {
 	return maps.Clone(names)
 }
 
-// CodeByName канонизирует название объекта подраздела (любого из
-// хранимых языков) в код: точный код из codes либо название — для фильтров
-// поиска на краю. codes — допустимые коды (словарь каталога либо
-// реестра); пустой name не канонизируется.
+// CodeByName возвращает точный код либо единственный код с таким названием
+// на любом языке. Пустое, неизвестное или неоднозначное название даёт false.
 func (s *Snapshot) CodeByName(entity NameEntity, name string, codes []string) (string, bool) {
-	if name == "" {
+	matches := s.codesByName(entity, name, codes)
+	if len(matches) != 1 {
 		return "", false
+	}
+	return matches[0], true
+}
+
+func (s *Snapshot) codesByName(entity NameEntity, name string, codes []string) []string {
+	if name == "" {
+		return nil
 	}
 	if slices.Contains(codes, name) {
-		return name, true
+		return []string{name}
 	}
 	if s == nil {
-		return "", false
+		return nil
 	}
+	var matches []string
+	idx := s.nameIndex()
 	for _, code := range codes {
-		key := DefinitionName(entity, code, NameField)
-		for _, text := range s.nameIndex()[key] {
+		for _, text := range idx[DefinitionName(entity, code, NameField)] {
 			if text == name {
-				return code, true
+				matches = append(matches, code)
+				break
 			}
 		}
 	}
-	return "", false
+	return matches
+}
+
+// CanonicalFilter разрешает словарный фильтр CLI или REST по коду либо
+// названию на любом языке. Для base канонизирует обозначение. Прочие
+// текстовые поля сохраняет без изменений.
+func (s *Snapshot) CanonicalFilter(field, value string) (string, error) {
+	var entity NameEntity
+	var unknown domain.MsgID
+	switch field {
+	case "material":
+		entity, unknown = NameMaterials, domain.MsgUnknownMaterial
+	case "subclass":
+		entity, unknown = NameSubclasses, domain.MsgUnknownSubclass
+	case "adjustment":
+		entity, unknown = NameAdjustments, domain.MsgUnknownAdjust
+	case "category":
+		entity, unknown = NameCategories, domain.MsgUnknownCategory
+	case domain.FieldBase:
+		return domain.Canonicalize(value)
+	default:
+		return value, nil
+	}
+	codes := DictionaryCodes(entity)
+	if entity == NameCategories {
+		codes = s.CategoryCodes()
+	}
+	matches := s.codesByName(entity, value, codes)
+	switch len(matches) {
+	case 0:
+		if entity == NameMaterials {
+			return "", domain.NewErrorf(domain.CodeValidationFailed, unknown, value)
+		}
+		return "", domain.NewErrorf(domain.CodeValidationFailed, unknown, value, strings.Join(codes, ", "))
+	case 1:
+		return matches[0], nil
+	default:
+		return "", domain.NewErrorf(domain.CodeValidationFailed, domain.MsgAmbiguousDictionaryName, field, value, strings.Join(matches, ", "))
+	}
 }
 
 // fillNameDefaults дополняет названия строк входа группами снимка base:

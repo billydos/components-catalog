@@ -474,10 +474,18 @@ func attrsEqual(a, b []catalog.AttributeValue) bool {
 func attrEqual(a, b catalog.AttributeValue) bool {
 	return a.Attribute == b.Attribute &&
 		strPtrEqual(a.Text, b.Text) &&
-		slices.Equal(a.Texts, b.Texts) &&
-		catalog.SameLocalized(a.Localized, b.Localized) &&
+		(a.Texts == nil) == (b.Texts == nil) && slices.Equal(a.Texts, b.Texts) &&
+		(a.Localized == nil) == (b.Localized == nil) &&
+		slices.EqualFunc(a.Localized, b.Localized, sameLocalizedText) &&
 		numPtrEqual(a.Num, b.Num) &&
 		boolPtrEqual(a.Bool, b.Bool)
+}
+
+// sameLocalizedText различает скаляр и список даже из одного элемента.
+// Иначе Skipped обходит проверку формы при повторной записи через Go API.
+func sameLocalizedText(a, b catalog.LocalizedText) bool {
+	return a.Lang == b.Lang && strPtrEqual(a.Text, b.Text) &&
+		(a.Texts == nil) == (b.Texts == nil) && slices.Equal(a.Texts, b.Texts)
 }
 
 // groupValuesEqual — сравнение по группам каталога; значения группы —

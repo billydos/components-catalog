@@ -104,6 +104,10 @@ func (a *App) Snapshot(ctx context.Context) (*Snapshot, error) {
 	return a.svc.Snapshot(ctx)
 }
 
+// ReadView открывает согласованный снимок каталога и данных. После чтения
+// вызовите Close у снимка, чтобы освободить соединение.
+func (a *App) ReadView(ctx context.Context) (*ReadView, error) { return a.svc.ReadView(ctx) }
+
 // Revisions возвращает текущие счётчики catalog_revision и data_revision
 // (ETag REST — docs/plan/02-database.md §5.5).
 func (a *App) Revisions(ctx context.Context) (catalogRev, dataRev int64, err error) {

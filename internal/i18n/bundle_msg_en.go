@@ -25,6 +25,10 @@ var messageFormatsEn = map[string]string{
 	"scanner_eof":        "designation «%[1]s»: position %[2]d: expected end of designation, got «%[3]s»",
 
 	// Канонизация и автодетект.
+	"ambiguous_dictionary_name":      "filter %[1]s: name «%[2]s» is ambiguous, specify one of the codes %[3]s",
+	"engine_attr_conflicting_values": "attribute «%[1]s»: multiple value forms supplied",
+	"import_enum_name_duplicate":     "catalog: %[1]s: duplicate key «%[2]s» in enum_names",
+
 	"empty_designation":       "empty designation",
 	"canonical_alphabet_mix":  "designation «%[1]s»: position %[2]d: mixed alphabets (Cyrillic and Latin), got «%[3]s»",
 	"canonical_bad_rune":      "designation «%[1]s»: position %[2]d: invalid character «%[3]s»",
@@ -153,6 +157,7 @@ var messageFormatsEn = map[string]string{
 	"meta_name_empty":                 "catalog: section %[1]s, «%[2]s»: name in language «%[3]s» cannot be empty",
 	"meta_name_en_missing":            "catalog: section %[1]s: the name of «%[2]s» must include an English translation (name.en)",
 	"meta_name_en_required":           "catalog: section %[1]s: new definition «%[2]s» requires a name in English (\"name\": {\"en\": …})",
+	"meta_enum_value_invalid":         "catalog: «%[1]s»: enum value «%[2]s» must be non-empty without leading or trailing whitespace",
 	"meta_name_enum_value":            "catalog: «%[1]s»: name refers to enum value «%[2]s» that is not in the list",
 	"meta_name_field":                 "catalog: section %[1]s, «%[2]s»: field \"%[3]s\" cannot carry names",
 	"meta_name_language":              "catalog: section %[1]s, «%[2]s»: unknown language code «%[3]s»",

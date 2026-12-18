@@ -215,6 +215,15 @@ func suiteLocalizedAttributes(t *testing.T, factory configFactory) {
 		t.Fatalf("исход при ином порядке языков: %s, ожидался Skipped", out)
 	}
 
+	// Совпадение текста со старым значением не должно обходить проверку
+	// формы через Skipped.
+	malformed := localized
+	malformed.Attributes = slices.Clone(localized.Attributes)
+	malformed.Attributes[1].Localized = slices.Clone(localized.Attributes[1].Localized)
+	malformed.Attributes[1].Localized[0].Texts = []string{"низкочастотный"}
+	_, err = svc.Upsert(ctx, malformed)
+	wantDomainError(t, err, domain.CodeValidationFailed, domain.Msgf(domain.MsgEngineAttrLangTextExpected, "description", "ru"))
+
 	// Фильтр атрибута совпадает с текстом любого языка.
 	total := func(attribute, text string) int {
 		t.Helper()
@@ -300,6 +309,15 @@ func suiteLocalizedAttributes(t *testing.T, factory configFactory) {
 		av   catalog.AttributeValue
 		want string
 	}{
+		{"скаляр и пустой список языка", catalog.AttributeValue{Attribute: "description",
+			Localized: []catalog.LocalizedText{{Lang: "en", Text: ptr("visible"), Texts: []string{}}}},
+			domain.Msgf(domain.MsgEngineAttrLangTextExpected, "description", "en")},
+		{"скаляр и список языка", catalog.AttributeValue{Attribute: "notes",
+			Localized: []catalog.LocalizedText{{Lang: "en", Text: ptr("ignored"), Texts: []string{"item"}}}},
+			domain.Msgf(domain.MsgEngineAttrLangTextsExpected, "notes", "en")},
+		{"нотация с переводом", catalog.AttributeValue{Attribute: "spec", Texts: []string{"spec"},
+			Localized: []catalog.LocalizedText{{Lang: "en", Text: ptr("wrong")}}},
+			domain.Msgf(domain.MsgEngineAttrConflictingValues, "spec")},
 		{"обе формы сразу", catalog.AttributeValue{Attribute: "description", Text: ptr("x"),
 			Localized: []catalog.LocalizedText{{Lang: "ru", Text: ptr("y")}}},
 			domain.Msgf(domain.MsgEngineAttrLocalizedExpected, "description")},
@@ -317,5 +335,58 @@ func suiteLocalizedAttributes(t *testing.T, factory configFactory) {
 		bad.Attributes = []catalog.AttributeValue{attrText("structure", "pnp"), c.av}
 		_, err := svc.Upsert(ctx, bad)
 		wantDomainError(t, err, domain.CodeValidationFailed, c.want)
+	}
+	if out := mustUpsert(t, svc, plain); out != OutcomeSkipped {
+		t.Fatalf("отклонённые формы изменили запись: %s", out)
+	}
+}
+
+// Одновременная замена названия и символа одной единицы сохраняет обе
+// независимые правки. У каждого импорта своя группа и своя ревизия.
+func suiteConcurrentNames(t *testing.T, factory configFactory) {
+	app := openSuiteApp(t, factory)
+	ctx := t.Context()
+	before, err := app.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := catalog.DefinitionName(catalog.NameUnits, "V", catalog.NameField)
+	symbol := catalog.DefinitionName(catalog.NameUnits, "V", catalog.SymbolField)
+	changes := map[catalog.NameKey]string{name: "updated name", symbol: "updated symbol"}
+	start := make(chan struct{})
+	done := make(chan error, len(changes))
+	for key, text := range changes {
+		go func() {
+			<-start
+			_, err := app.Services().Catalog.Import(ctx, catalog.Input{
+				Units: []catalog.UnitDef{{Code: "V"}},
+				Names: map[catalog.NameKey]catalog.Localized{key: {"en": text}},
+			})
+			done <- err
+		}()
+	}
+	close(start)
+	for range changes {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	after, err := app.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision != before.Revision+2 {
+		t.Fatalf("ревизии %d → %d", before.Revision, after.Revision)
+	}
+	for key, want := range changes {
+		if got := after.NameIn(key, "en"); got != want {
+			t.Errorf("%s: %q, ожидалось %q", key.Field, got, want)
+		}
+	}
+	// Проверяем конфликт независимо от того, в каком порядке планировщик
+	// запустил писателей.
+	stale := catalog.FillDefaults(before, catalog.Input{Units: []catalog.UnitDef{{Code: "V"}}})
+	if changed, err := app.Services().Catalog.writeCatalog(ctx, before.Revision, stale); err != nil || changed {
+		t.Fatalf("запись по старому снимку: changed=%v err=%v", changed, err)
 	}
 }

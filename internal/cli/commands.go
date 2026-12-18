@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/billydos/components-catalog/internal/catalog"
@@ -309,53 +308,6 @@ func sectionOf(snap *catalog.Snapshot, group string) string {
 	return group
 }
 
-// canonicalizeFilter канонизирует значение словарного фильтра поиска
-// (material, subclass, adjustment, category): код либо отображаемое
-// название любого языка → стабильный код. Словарь category — каталожные коды
-// снимка базы команды (snap nil — фильтр category недопустим). Значение
-// base (тип записи) канонизируется как обозначение.
-func canonicalizeFilter(name, value string, snap *catalog.Snapshot) (string, error) {
-	switch name {
-	case "material":
-		if code, ok := snap.CodeByName(catalog.NameMaterials, value,
-			catalog.DictionaryCodes(catalog.NameMaterials)); ok {
-			return code, nil
-		}
-		return value, domain.NewErrorf(domain.CodeValidationFailed,
-			domain.MsgUnknownMaterial, value)
-	case "subclass":
-		if code, ok := snap.CodeByName(catalog.NameSubclasses, value,
-			catalog.DictionaryCodes(catalog.NameSubclasses)); ok {
-			return code, nil
-		}
-		return value, domain.NewErrorf(domain.CodeValidationFailed,
-			domain.MsgUnknownSubclass, value, strings.Join(domain.SubclassCodes(), ", "))
-	case "adjustment":
-		if code, ok := snap.CodeByName(catalog.NameAdjustments, value,
-			catalog.DictionaryCodes(catalog.NameAdjustments)); ok {
-			return code, nil
-		}
-		return value, domain.NewErrorf(domain.CodeValidationFailed,
-			domain.MsgUnknownAdjust, value, strings.Join(domain.AdjustmentCodes(), ", "))
-	case "base":
-		canonical, err := domain.Canonicalize(value)
-		if err != nil {
-			return value, err
-		}
-		return canonical, nil
-	case "category":
-		if snap != nil {
-			// Категория канонизируется и названием любого из хранимых языков.
-			if code, ok := snap.CodeByName(catalog.NameCategories, value, snap.CategoryCodes()); ok {
-				return code, nil
-			}
-			return value, domain.NewErrorf(domain.CodeValidationFailed,
-				domain.MsgUnknownCategory, value, strings.Join(snap.CategoryCodes(), ", "))
-		}
-	}
-	return value, nil
-}
-
 // runList — список записей с фильтрами; необязательный позиционный
 // аргумент «all» — вывод всех записей без пагинации: CLI итерирует
 // страницы поиска по потолку limit (контракт сервиса ≤ 200 не меняется),
@@ -397,7 +349,7 @@ func runList(ctx context.Context, opts *options, pos []string, stdout, stderr io
 			// Словарные фильтры: вход канонизируется к коду словаря
 			// (код либо отображаемое название локали — D9; category —
 			// коды каталожного словаря этой базы), base — как обозначение.
-			code, err := canonicalizeFilter(name, v, snap)
+			code, err := snap.CanonicalFilter(name, v)
 			if err != nil {
 				return fail(stderr, opts.langOf(), err)
 			}

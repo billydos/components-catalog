@@ -53,6 +53,9 @@ info:
     identifier texts are not localized: attribute types `text` and
     `text_list`, variant labels, notes of links, and parameter values.
 
+    Search, per-kind statistics, and the source list use one database
+    snapshot for the response data, localized names, and ETag revisions.
+
     Sections of the record body (`attributes`, group sections,
     `manufacturers`, `variants`, `analogs`, `synonyms`, `sources`)
     follow uniform rules:
@@ -338,7 +341,9 @@ paths:
         - the dictionary fields (`material`, `subclass`,
           `adjustment`, `category`) accept a stable dictionary code or
           a display name stored in the catalog data, in any language.
-          The value is canonicalized.
+          An exact code takes precedence. If the name matches several
+          codes across languages, the request fails with `400`
+          `validation_failed`. The message lists the matching codes.
           The dictionary fields are repeatable: each value is
           canonicalized separately, the set has OR semantics, and a
           duplicate canonical code fails with `400`
@@ -356,7 +361,9 @@ paths:
           by the `fields` section;
         - `attr.<code>=<value>` — an attribute filter: text or number
           per the attribute type. Boolean attributes cannot be
-          filtered. A text filter on a `text_list` attribute compares
+          filtered. Text filters preserve leading zeros, so
+          `attr.package=0603` and `attr.package=603` are distinct.
+          A text filter on a `text_list` attribute compares
           against any element of the list. A text filter on an `ltext`
           or `ltext_list` attribute matches the text in any language;
         - numeric parameter bounds: `par.<code>.min=`,
@@ -433,6 +440,12 @@ paths:
             declared language, `lang` holds a hint derived from the
             alphabet of the text: Cyrillic → `ru`, Latin → `en`. The
             hint is absent when the language is not determined.
+
+            A record value takes precedence. Otherwise, each component
+            variant contributes its own translation or fallback text.
+            The response joins distinct values and list items with
+            `"; "` in variant order. It omits `lang` if the resulting
+            text mixes languages or the language is unknown.
           schema:
             type: array
             items: {type: string, minLength: 1}
@@ -1237,7 +1250,7 @@ components:
             the variant chosen by the request locale, or an alphabet
             hint for a value without a declared language. The field is
             absent for parameters, for non-localizable attributes, and
-            when the language is not determined.
+            when the language is unknown or the text mixes languages.
         conditions:
           type: array
           items: {$ref: "#/components/schemas/Condition"}

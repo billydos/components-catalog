@@ -204,6 +204,7 @@ func runSuite(t *testing.T, factory configFactory) {
 	t.Run("attributes text_list", func(t *testing.T) { suiteAttrTextList(t, factory) })
 	t.Run("localized attributes", func(t *testing.T) { suiteLocalizedAttributes(t, factory) })
 	t.Run("empty section idempotent", func(t *testing.T) { suiteEmptySectionIdempotent(t, factory) })
+	t.Run("concurrent catalog names", func(t *testing.T) { suiteConcurrentNames(t, factory) })
 	t.Run("catalog enum names", func(t *testing.T) { suiteCatalogEnumNames(t, factory) })
 	t.Run("atomic on error", func(t *testing.T) { suiteAtomicOnError(t, factory) })
 	t.Run("write phase rollback", func(t *testing.T) { suiteWritePhaseRollback(t, factory) })

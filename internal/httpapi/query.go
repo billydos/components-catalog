@@ -155,19 +155,23 @@ func parseSearchQuery(values url.Values, snap *catalog.Snapshot) (service.Search
 			// отвергает сервис).
 			codes := make([]string, 0, len(values[name]))
 			for _, val := range values[name] {
-				code, args, msgID, ok := canonicalizeFieldCode(name, val, snap)
-				if !ok {
-					return q, domain.NewErrorf(domain.CodeValidationFailed, msgID, args...)
+				code, err := snap.CanonicalFilter(name, val)
+				if err != nil {
+					return q, err
 				}
 				codes = append(codes, code)
 			}
 			q.Fields = append(q.Fields, service.FieldFilter{Field: name, Texts: codes})
 		case known && !numeric:
-			if code, args, msgID, ok := canonicalizeFieldCode(name, v, snap); !ok {
-				return q, domain.NewErrorf(domain.CodeValidationFailed, msgID, args...)
-			} else {
-				q.Fields = append(q.Fields, service.FieldFilter{Field: name, Text: code})
+			code, err := snap.CanonicalFilter(name, v)
+			if err != nil {
+				// Ошибка обозначения в фильтре base относится к параметрам запроса.
+				if de, ok := domain.AsError(err); ok {
+					return q, domain.NewErrorf(domain.CodeValidationFailed, de.MsgID, de.Args...)
+				}
+				return q, err
 			}
+			q.Fields = append(q.Fields, service.FieldFilter{Field: name, Text: code})
 		case known:
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil {
@@ -177,11 +181,8 @@ func parseSearchQuery(values url.Values, snap *catalog.Snapshot) (service.Search
 				Field: name, Num: f, HasNum: true, Op: service.OpEq,
 			})
 		case strings.HasPrefix(name, "attr."):
-			f, err := parseAttrFilter(strings.TrimPrefix(name, "attr."), v)
-			if err != nil {
-				return q, err
-			}
-			q.Attributes = append(q.Attributes, f)
+			code := strings.TrimPrefix(name, "attr.")
+			q.Attributes = append(q.Attributes, parseAttrFilter(snap, code, v))
 		case strings.HasPrefix(name, "par."):
 			f, err := parseParamFilter(strings.TrimPrefix(name, "par."), v)
 			if err != nil {
@@ -223,54 +224,6 @@ func parseValueColumn(v string) (service.ValueColumn, bool) {
 	return service.ValueColumn{Code: v}, true
 }
 
-// canonicalizeFieldCode канонизирует значение словарного поля разбора
-// (material, subclass, adjustment, category): код либо отображаемое
-// название любого из хранимых языков → стабильный код (названия — данные
-// каталога, D15). Поле base (тип записи) канонизируется как обозначение
-// (верхний регистр, нормализация дефисов и пробелов). При неудаче
-// возвращает аргументы и MsgID ошибки для ответа.
-func canonicalizeFieldCode(field, value string, snap *catalog.Snapshot) (string, []any, domain.MsgID, bool) {
-	switch field {
-	case "material":
-		if code, ok := snap.CodeByName(catalog.NameMaterials, value, catalog.DictionaryCodes(catalog.NameMaterials)); ok {
-			return code, nil, "", true
-		}
-		return value, []any{value}, domain.MsgUnknownMaterial, false
-	case "subclass":
-		codes := catalog.DictionaryCodes(catalog.NameSubclasses)
-		if code, ok := snap.CodeByName(catalog.NameSubclasses, value, codes); ok {
-			return code, nil, "", true
-		}
-		return value, []any{value, strings.Join(codes, ", ")},
-			domain.MsgUnknownSubclass, false
-	case "adjustment":
-		codes := catalog.DictionaryCodes(catalog.NameAdjustments)
-		if code, ok := snap.CodeByName(catalog.NameAdjustments, value, codes); ok {
-			return code, nil, "", true
-		}
-		return value, []any{value, strings.Join(codes, ", ")},
-			domain.MsgUnknownAdjust, false
-	case "category":
-		codes := snap.CategoryCodes()
-		if code, ok := snap.CodeByName(catalog.NameCategories, value, codes); ok {
-			return code, nil, "", true
-		}
-		return value, []any{value, strings.Join(codes, ", ")},
-			domain.MsgUnknownCategory, false
-	case domain.FieldBase:
-		canonical, err := domain.Canonicalize(value)
-		if err != nil {
-			if de, ok := domain.AsError(err); ok {
-				return value, de.Args, de.MsgID, false
-			}
-			return value, []any{value}, domain.MsgSvcSearchFieldUnknown, false
-		}
-		return canonical, nil, "", true
-	}
-	// Поле не словарное — значение без канонизации.
-	return value, nil, "", true
-}
-
 // parseSort — сортировка: ключи через запятую, «-» — убывание;
 // «designation»/«id», код поля разбора либо код параметра каталога
 // (известность по снимку, численность типа и применимость к классу
@@ -302,18 +255,16 @@ func parseSort(spec string, snap *catalog.Snapshot) ([]service.SortField, error)
 	return out, nil
 }
 
-// parseAttrFilter — фильтр атрибута: значение разбирается по форме
-// (число либо текст). Согласованность типа с каталогом (включая
-// логические атрибуты — фильтры по ним не поддерживаются) и
-// применимость к классу проверяет сервис.
-func parseAttrFilter(code, value string) (service.AttributeFilter, error) {
-	f := service.AttributeFilter{Attribute: code}
-	if n, err := strconv.ParseFloat(value, 64); err == nil {
-		f.Num, f.HasNum = n, true
-		return f, nil
+// parseAttrFilter разбирает числа только у числовых атрибутов. Например,
+// код корпуса 0603 должен сохранить ведущий ноль. Ошибки типа и неизвестные
+// атрибуты обрабатывает сервис.
+func parseAttrFilter(snap *catalog.Snapshot, code, value string) service.AttributeFilter {
+	if def, ok := snap.Attribute(code); ok && (def.Type == catalog.AttrInt || def.Type == catalog.AttrNumber) {
+		if n, err := strconv.ParseFloat(value, 64); err == nil {
+			return service.AttributeFilter{Attribute: code, Num: n, HasNum: true}
+		}
 	}
-	f.Text = value
-	return f, nil
+	return service.AttributeFilter{Attribute: code, Text: value}
 }
 
 // parseParamFilter — параметрический фильтр: «<код>.min|.max|.exact» —

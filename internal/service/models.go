@@ -370,6 +370,10 @@ func (c ValueColumn) String() string {
 type SearchValue struct {
 	Column ValueColumn
 	Value  CardValue
+	// VariantAttributes сохраняет границы значений нескольких исполнений
+	// локализуемого атрибута. Для вывода по локали выбирают перевод каждого
+	// исполнения отдельно. Value сохраняет сводку по языкам для Go API.
+	VariantAttributes []CardAttribute
 }
 
 // SearchQuery — запрос поиска: класс, система, подстрока обозначения,

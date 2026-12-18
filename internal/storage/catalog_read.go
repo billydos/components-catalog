@@ -27,7 +27,7 @@ func (d *DB) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {
 	return loadSnapshot(ctx, tx)
 }
 
-// LoadSnapshot читает снимок каталога внутри транзакции записи — тем же
+// LoadSnapshot читает снимок каталога внутри транзакции — тем же
 // составом, что и чтение из пула (шаг миграции, меняющий данные каталога,
 // видит состояние своей транзакции).
 func (t *Tx) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {

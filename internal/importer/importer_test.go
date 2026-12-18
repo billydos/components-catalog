@@ -1601,6 +1601,14 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 			}
 		}
 		for _, c := range []struct{ name, enumNames, want string }{
+			{"пустой ключ", `{"":{"en":"overwritten"}}`,
+				"catalog: «finish»: enum value «» must be non-empty without leading or trailing whitespace"},
+			{"пробельный ключ", `{" ":{"en":"overwritten"}}`,
+				"catalog: «finish»: enum value « » must be non-empty without leading or trailing whitespace"},
+			{"повтор после обрезки", `{"a":{"en":"first"}," a ":{"en":"second"}}`,
+				"catalog: section attributes, «finish»: duplicate key «a» in enum_names"},
+			{"очистка неизвестного значения", `{"b":{}}`,
+				"catalog: «finish»: name refers to enum value «b» that is not in the list"},
 			{"значение не объект", `{ "a": "x" }`,
 				`catalog: section attributes, «finish»: field "enum_names": an object «language code → non-empty string» is expected for value «a»`},
 			{"пустой текст языка значения", `{ "a": { "en": "  " } }`,
@@ -1612,7 +1620,7 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 			write(t, bad, `{ "catalog": { "attributes": [ { "code": "finish", "type": "enum",
 				"enum_values": ["a"], "name": {"en": "finish"}, "enum_names": `+c.enumNames+` } ] } }`)
 			rep, err := importCatalogFile(t, app, bad, false)
-			if err != nil || len(rep.Issues) != 1 || rep.Issues[0].String() != c.want {
+			if err != nil || rep.CatalogApplied || len(rep.Issues) != 1 || rep.Issues[0].String() != c.want {
 				t.Errorf("%s: %v %+v; %v", c.name, err, rep, issueMessages(rep.Issues))
 			}
 		}

@@ -141,6 +141,13 @@ func TestMetaschemaViolations(t *testing.T) {
 				}
 			}),
 		}}, "catalog: parameter «Eta»: duplicate condition set number 1"},
+		{"пустое enum-значение параметра", catalog.Input{Parameters: []catalog.ParameterDef{
+			p(func(r *catalog.ParameterDef) {
+				r.ValueType = catalog.ValueEnum
+				r.Unit = ""
+				r.EnumValues = []string{"A", ""}
+			}),
+		}}, "catalog: «Eta»: enum value «» must be non-empty without leading or trailing whitespace"},
 		{"дубликат enum-значения параметра", catalog.Input{Parameters: []catalog.ParameterDef{
 			p(func(r *catalog.ParameterDef) {
 				r.ValueType = catalog.ValueEnum
@@ -245,6 +252,9 @@ func TestMetaschemaAttributeViolations(t *testing.T) {
 		{"неизвестный класс применимости атрибута", catalog.Input{Attributes: []catalog.AttributeDef{
 			withAttrKinds(base, domain.Kind("thyristor")),
 		}}, "catalog: attribute «description»: applicability kind «thyristor» does not exist"},
+		{"пробелы по краям enum-значения атрибута", catalog.Input{Attributes: []catalog.AttributeDef{
+			withAttrEnumValues(base, "x", " x "),
+		}}, "catalog: «description»: enum value « x » must be non-empty without leading or trailing whitespace"},
 		{"дубликат enum-значения атрибута", catalog.Input{Attributes: []catalog.AttributeDef{
 			withAttrEnumValues(base, "x", "x"),
 		}}, "catalog: attribute «description»: duplicate enum value «x»"},

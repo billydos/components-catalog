@@ -369,15 +369,19 @@ func cardAttributes(snap *catalog.Snapshot, rows []storage.AttrRow) []CardAttrib
 		if !ok {
 			continue
 		}
-		ca := CardAttribute{Code: def.Code, Num: row.Num, Bool: row.Bool, Localized: localizedOf(row, def.Type)}
-		if def.Type.List() {
-			ca.Texts = row.Texts
-		} else {
-			ca.Text = row.Text
-		}
-		out = append(out, ca)
+		out = append(out, cardAttribute(def.Type, row))
 	}
 	return out
+}
+
+func cardAttribute(attrType catalog.AttrType, row storage.AttrRow) CardAttribute {
+	ca := CardAttribute{Code: row.Attribute, Num: row.Num, Bool: row.Bool, Localized: localizedOf(row, attrType)}
+	if attrType.List() {
+		ca.Texts = row.Texts
+	} else {
+		ca.Text = row.Text
+	}
+	return ca
 }
 
 // localizedOf — варианты строки хранилища по языкам в варианты значения

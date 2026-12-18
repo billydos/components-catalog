@@ -116,6 +116,20 @@ func (e *Engine) validateAttributes(kind domain.Kind, vals []AttributeValue) []P
 // элементы непустые и без повторов; локализуемые ltext/ltext_list —
 // простая форма как text/text_list либо варианты по языкам).
 func checkAttrValue(a *AttributeDef, av AttributeValue) []Problem {
+	// В Go API поля независимы. Хранилище не должно выбирать между
+	// несколькими формами значения после проверки только одной из них.
+	forms := 0
+	for _, set := range []bool{av.Text != nil, av.Texts != nil, av.Num != nil, av.Bool != nil, av.Localized != nil} {
+		if set {
+			forms++
+		}
+	}
+	if forms > 1 {
+		if a.Type.Localizable() {
+			return attrProblem(domain.MsgEngineAttrLocalizedExpected, a.Code)
+		}
+		return attrProblem(domain.MsgEngineAttrConflictingValues, a.Code)
+	}
 	switch a.Type {
 	case AttrText:
 		return checkAttrText(a, av.Text)
@@ -190,7 +204,7 @@ func checkLocalizedValue(a *AttributeDef, av AttributeValue, list bool) []Proble
 		}
 		seen[v.Lang] = true
 		if list {
-			if v.Texts == nil {
+			if v.Texts == nil || v.Text != nil {
 				return attrProblem(domain.MsgEngineAttrLangTextsExpected, a.Code, v.Lang)
 			}
 			if probs := checkAttrTexts(a, v.Texts); len(probs) > 0 {
@@ -198,7 +212,7 @@ func checkLocalizedValue(a *AttributeDef, av AttributeValue, list bool) []Proble
 			}
 			continue
 		}
-		if v.Text == nil {
+		if v.Text == nil || v.Texts != nil {
 			return attrProblem(domain.MsgEngineAttrLangTextExpected, a.Code, v.Lang)
 		}
 		if strings.TrimSpace(*v.Text) == "" {

@@ -280,14 +280,22 @@ func (r *catReader) enumNames(v value, section, code string) (map[catalog.NameKe
 	}
 	out := make(map[catalog.NameKey]catalog.Localized, len(val.members))
 	for _, m := range val.members {
+		value := strings.TrimSpace(m.name)
+		if value == "" {
+			r.fail(domain.MsgMetaEnumValueInvalid, code, m.name)
+			return nil, false
+		}
+		key := catalog.EnumValueName(catalog.NameEntity(section), code, value)
+		if _, dup := out[key]; dup {
+			r.fail(domain.MsgImportEnumNameDuplicate, rowName(section, code), value)
+			return nil, false
+		}
 		lv, good := r.localized(m.value, domain.MsgImportCatalogEnumNamesValue,
 			domain.MsgImportCatalogEnumNameValue, rowName(section, code), m.name)
 		if !good {
 			return nil, false
 		}
-		out[catalog.NameKey{
-			Entity: catalog.NameEntity(section), Code: code, Value: strings.TrimSpace(m.name), Field: catalog.NameField,
-		}] = lv
+		out[key] = lv
 	}
 	return out, true
 }

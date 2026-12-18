@@ -96,3 +96,35 @@ func (nm names) detectedLang(a service.CardAttribute) string {
 	}
 	return ""
 }
+
+// variantText выбирает перевод каждого исполнения до объединения значений.
+// Для смешанного или неустановленного языка общее поле lang опускается.
+func (nm names) variantText(attrs []service.CardAttribute) (*string, string) {
+	var lang string
+	var parts []string
+	seen := make(map[string]bool)
+	for _, attr := range attrs {
+		text, texts := attr.Text, attr.Texts
+		current := nm.detectedLang(attr)
+		if v, ok := nm.PickLocalized(attr.Localized); ok {
+			text, texts, current = v.Text, v.Texts, v.Lang
+		}
+		if text != nil {
+			texts = []string{*text}
+		}
+		for _, part := range texts {
+			if seen[part] {
+				continue
+			}
+			seen[part] = true
+			if len(parts) == 0 {
+				lang = current
+			} else if lang != current {
+				lang = ""
+			}
+			parts = append(parts, part)
+		}
+	}
+	joined := strings.Join(parts, "; ")
+	return &joined, lang
+}
