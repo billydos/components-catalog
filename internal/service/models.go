@@ -139,20 +139,28 @@ type FindResult struct {
 }
 
 // CardAttribute — значение атрибута в карточке (отображаемое название —
-// бандлы internal/i18n: attr.<код> — D9).
+// данные каталога, D15).
 type CardAttribute struct {
 	Code string
 	Text *string
-	// Texts — список заметок атрибута типа text_list (порядок — порядок
+	// Texts — список заметок атрибута типа text_list либо ltext_list без
+	// языка (порядок — порядок
 	// списка наполнения); nil у скалярных атрибутов.
 	Texts []string
-	Num   *float64
-	Bool  *bool
+	// Localized — варианты локализуемого атрибута (ltext, ltext_list) по
+	// языкам, в порядке кодов языков (D14): текст без объявленного языка
+	// остаётся в Text/Texts, и тогда Localized равно nil. Выбор варианта
+	// по локали — транспорт (catalog.PickLocalized).
+	Localized []catalog.LocalizedText
+	Num       *float64
+	Bool      *bool
 }
 
 // CardValue — значение параметра с условиями в карточке (отображаемые
-// название и символ единицы — бандлы internal/i18n: param.<код>,
-// unit.<код>.symbol — D9; Unit — канонический код).
+// название и символ единицы — данные каталога, D15; Unit —
+// канонический код). Localized — варианты
+// текста по языкам одной строкой на язык (колонки поиска локализуемых
+// атрибутов, D14); nil у параметров и значений без объявленного языка.
 type CardValue struct {
 	Parameter  string
 	Unit       string
@@ -160,11 +168,12 @@ type CardValue struct {
 	Min        *float64
 	Max        *float64
 	Text       *string
+	Localized  []catalog.LocalizedText
 	Conditions []catalog.ConditionValue
 }
 
 // CardGroup — группа каталога со значениями на карточке (отображаемое
-// название — бандлы internal/i18n: group.<код> — D9).
+// название — данные каталога, D15).
 type CardGroup struct {
 	Code    string
 	Section string
@@ -232,7 +241,7 @@ type CardSynonym struct {
 
 // CardSource — источник данных записи на карточке: полное библиогра-
 // фическое определение и заметка места в источнике (Note). Отображаемое
-// название типа — бандлы internal/i18n: sourcetype.<код> (D9); порядок —
+// название типа — данные каталога (D15); порядок —
 // канонический, по коду источника.
 type CardSource struct {
 	Code      string
@@ -357,10 +366,14 @@ func (c ValueColumn) String() string {
 
 // SearchValue — значение колонки значений строки поиска:
 // запрошенная колонка и её значение у записи формы CardValue (у атрибутов
-// Parameter — код атрибута, заполнены Text либо Exact).
+// Parameter — код атрибута, заполнены Text, Localized либо Exact).
 type SearchValue struct {
 	Column ValueColumn
 	Value  CardValue
+	// VariantAttributes сохраняет границы значений нескольких исполнений
+	// локализуемого атрибута. Для вывода по локали выбирают перевод каждого
+	// исполнения отдельно. Value сохраняет сводку по языкам для Go API.
+	VariantAttributes []CardAttribute
 }
 
 // SearchQuery — запрос поиска: класс, система, подстрока обозначения,

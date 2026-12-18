@@ -1,16 +1,16 @@
 package cli
 
 // Вывод карточки и разбора обозначения — слой вывода. Отображаемые
-// названия классов/систем/групп/параметров/атрибутов и символы единиц —
-// бандлы internal/i18n по локали команды (--lang, D9); значения
-// форматируются с инженерными приставками (i18n.FormatValue, этап 8.4).
+// названия объектов каталога и символы единиц — данные снимка каталога
+// по локали команды (--lang; names, D15), словари, связанные с кодом, —
+// бандлы internal/i18n (D9); значения форматируются с инженерными
+// приставками (i18n.FormatValue, этап 8.4).
 
 import (
 	"cmp"
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/billydos/components-catalog/internal/catalog"
@@ -19,50 +19,46 @@ import (
 	"github.com/billydos/components-catalog/internal/service"
 )
 
-// fieldDisplayName — отображаемое имя поля разбора по локали.
-func fieldDisplayName(lang i18n.Language, name string) string {
-	return i18n.DesignationField(lang, name)
-}
-
-// printParsed выводит результат разбора обозначения.
-func printParsed(w io.Writer, lang i18n.Language, p domain.ParsedDesignation) {
+// printParsed выводит результат разбора обозначения; названия класса,
+// системы и значений словарных полей — через разрешитель (без базы
+// названия каталога даёт сид в памяти).
+func printParsed(w io.Writer, nm names, p domain.ParsedDesignation) {
 	kindName, systemName := string(p.Kind), string(p.System)
 	if k := p.Kind; k.IsValid() {
-		kindName = i18n.KindName(lang, string(k))
+		kindName = nm.KindName(string(k))
 	}
 	if s := p.System; s.IsValid() {
-		systemName = i18n.SystemName(lang, string(s))
+		systemName = nm.SystemName(string(s))
 	}
-	fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliParseHead),
+	fmt.Fprintln(w, nm.msg(domain.MsgCliParseHead,
 		p.Designation, kindName, string(p.Kind), systemName, string(p.System)))
 	for _, f := range p.Fields {
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliFieldLine),
-			fieldDisplayName(lang, f.Name), fieldDisplayValue(lang, f)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliFieldLine, nm.DesignationField(f.Name), fieldDisplayValue(nm, f)))
 	}
 }
 
 // fieldDisplayValue — значение поля разбора: assembly — качественное
 // (сборка/прибор), прочие числа — компактной записью локали.
-func fieldDisplayValue(lang i18n.Language, f domain.Field) string {
+func fieldDisplayValue(nm names, f domain.Field) string {
 	switch f.Name {
 	case "assembly":
 		if f.IsNum && f.Num != 0 {
-			return i18n.Message(lang, string(domain.MsgCliAssemblyValue))
+			return nm.msg(domain.MsgCliAssemblyValue)
 		}
-		return i18n.Message(lang, string(domain.MsgCliDeviceValue))
+		return nm.msg(domain.MsgCliDeviceValue)
 	case "material":
 		// Значение словаря материалов — стабильный код (D9); отображается
-		// названием локали, расширения без записи в бандле — кодом.
-		return i18n.MaterialName(lang, f.Text)
+		// названием локали из бандлов.
+		return nm.MaterialName(f.Text)
 	case "subclass":
-		return i18n.SubclassName(lang, f.Text)
+		return nm.SubclassName(f.Text)
 	case "adjustment":
-		return i18n.AdjustmentName(lang, f.Text)
+		return nm.AdjustmentName(f.Text)
 	case "category":
-		return i18n.CategoryName(lang, f.Text)
+		return nm.CategoryName(f.Text)
 	}
 	if f.IsNum {
-		return i18n.FormatNumber(lang, f.Num)
+		return i18n.FormatNumber(nm.Lang, f.Num)
 	}
 	return f.Text
 }
@@ -71,14 +67,15 @@ func fieldDisplayValue(lang i18n.Language, f domain.Field) string {
 // блок (обозначение, система, поля обозначения — значения с отступом), далее
 // самостоятельные секции (атрибуты, группы параметров, исполнения,
 // производители, аналоги, встречные ссылки), разделённые пустой строкой.
+// Локализуемые значения атрибутов выводятся вариантом по локали команды
+// (D14: откат на en и первый доступный; непереведённый текст выводится
+// на своём языке).
 func printCard(w io.Writer, lang i18n.Language, c *service.Card, snap *catalog.Snapshot) {
-	fmt.Fprintf(w, "%s — %s; id %d\n",
-		c.Designation, i18n.KindName(lang, string(c.Kind)), c.ID)
-	fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliSystemLine),
-		i18n.SystemName(lang, string(c.System)), string(c.System)))
+	nm := newNames(snap, lang)
+	fmt.Fprintf(w, "%s — %s; id %d\n", c.Designation, nm.KindName(string(c.Kind)), c.ID)
+	fmt.Fprintln(w, nm.msg(domain.MsgCliSystemLine, nm.SystemName(string(c.System)), string(c.System)))
 	for _, f := range c.Fields {
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliFieldLine),
-			fieldDisplayName(lang, f.Name), fieldDisplayValue(lang, f)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliFieldLine, nm.DesignationField(f.Name), fieldDisplayValue(nm, f)))
 	}
 
 	// Заголовочный блок — первая секция: разделитель нужен уже перед
@@ -97,86 +94,82 @@ func printCard(w io.Writer, lang i18n.Language, c *service.Card, snap *catalog.S
 		for _, s := range c.Synonyms {
 			parts = append(parts, synonymDisplay(lang, s))
 		}
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliSynonyms), joinParts(parts)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliSynonyms, joinParts(parts)))
 	}
 	if len(c.Sources) > 0 {
 		section()
 		parts := make([]string, 0, len(c.Sources))
 		for _, src := range c.Sources {
-			parts = append(parts, sourceDisplay(lang, src))
+			parts = append(parts, sourceDisplay(nm, src))
 		}
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliSources), joinParts(parts)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliSources, joinParts(parts)))
 	}
 	if len(c.Attributes) > 0 {
 		section()
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliHAttrs)))
-		printAttrLines(w, lang, c.Attributes, "")
+		fmt.Fprintln(w, nm.msg(domain.MsgCliHAttrs))
+		printAttrLines(w, nm, c.Attributes, "")
 	}
 	for _, g := range c.Groups {
 		section()
-		fmt.Fprintf(w, "%s:\n", i18n.GroupName(lang, g.Code))
-		printParamLines(w, lang, g.Values, snap, "  ")
+		fmt.Fprintf(w, "%s:\n", nm.GroupName(g.Code))
+		printParamLines(w, nm, g.Values, snap, "  ")
 	}
 	for _, v := range c.Variants {
 		section()
-		label := cmp.Or(v.Label, i18n.Message(lang, string(domain.MsgCliNoLabel)))
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliVariantHead), label))
+		label := cmp.Or(v.Label, nm.msg(domain.MsgCliNoLabel))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliVariantHead, label))
 		if len(v.Attributes) > 0 {
-			fmt.Fprintln(w, "  "+i18n.Message(lang, string(domain.MsgCliHAttrs)))
-			printAttrLines(w, lang, v.Attributes, "  ")
+			fmt.Fprintln(w, "  "+nm.msg(domain.MsgCliHAttrs))
+			printAttrLines(w, nm, v.Attributes, "  ")
 		}
 		for _, g := range v.Groups {
-			fmt.Fprintf(w, "  %s:\n", i18n.GroupName(lang, g.Code))
-			printParamLines(w, lang, g.Values, snap, "    ")
+			fmt.Fprintf(w, "  %s:\n", nm.GroupName(g.Code))
+			printParamLines(w, nm, g.Values, snap, "    ")
 		}
 	}
 	if tg := c.TypeGroup; tg != nil {
 		section()
-		names := make([]string, 0, len(tg.Siblings)+1)
-		names = append(names, c.Designation)
+		siblings := make([]string, 0, len(tg.Siblings)+1)
+		siblings = append(siblings, c.Designation)
 		for _, s := range tg.Siblings {
-			names = append(names, s.Designation)
+			siblings = append(siblings, s.Designation)
 		}
-		slices.Sort(names)
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliTypeGroupHead),
-			tg.Base, strings.Join(names, ", ")))
+		slices.Sort(siblings)
+		fmt.Fprintln(w, nm.msg(domain.MsgCliTypeGroupHead, tg.Base, strings.Join(siblings, ", ")))
 		for _, d := range tg.Diffs {
 			cells := make([]string, 0, len(d.Values))
 			for _, v := range d.Values {
-				cells = append(cells, v.Designation+" — "+valueString(lang, v.Value, snap))
+				cells = append(cells, v.Designation+" — "+valueString(nm, v.Value, snap))
 			}
-			fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliFieldLine),
-				i18n.ParameterName(lang, d.Parameter), strings.Join(cells, "; ")))
+			fmt.Fprintln(w, nm.msg(domain.MsgCliFieldLine, nm.ParameterName(d.Parameter), strings.Join(cells, "; ")))
 		}
 	}
 	if len(c.Manufacturers) > 0 {
 		section()
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliManufacturers), joinParts(c.Manufacturers)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliManufacturers, joinParts(c.Manufacturers)))
 	}
 	if len(c.Analogs) > 0 {
 		section()
-		parts := make([]string, 0, len(c.Analogs))
-		for _, a := range c.Analogs {
-			if a.Note != "" {
-				parts = append(parts, a.Designation+" ("+a.Note+")")
-				continue
-			}
-			parts = append(parts, a.Designation)
-		}
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliAnalogs), joinParts(parts)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliAnalogs, joinParts(linkParts(c.Analogs))))
 	}
 	if len(c.Backlinks) > 0 {
 		section()
-		parts := make([]string, 0, len(c.Backlinks))
-		for _, b := range c.Backlinks {
-			if b.Note != "" {
-				parts = append(parts, b.Designation+" ("+b.Note+")")
-				continue
-			}
-			parts = append(parts, b.Designation)
-		}
-		fmt.Fprintln(w, i18n.Message(lang, string(domain.MsgCliBacklinks), joinParts(parts)))
+		fmt.Fprintln(w, nm.msg(domain.MsgCliBacklinks, joinParts(linkParts(c.Backlinks))))
 	}
+}
+
+// linkParts — обозначения ссылок карточки одной строкой: заметка ссылки —
+// в скобках.
+func linkParts(links []service.CardLink) []string {
+	parts := make([]string, 0, len(links))
+	for _, l := range links {
+		if l.Note != "" {
+			parts = append(parts, l.Designation+" ("+l.Note+")")
+			continue
+		}
+		parts = append(parts, l.Designation)
+	}
+	return parts
 }
 
 // printParamLines выводит значения параметров группы карточки с базовым
@@ -185,7 +178,7 @@ func printCard(w io.Writer, lang i18n.Language, c *service.Card, snap *catalog.S
 // охватывающая несколько градаций, делится подзаголовками градаций,
 // значения блока — вложенным отступом; группа одной градации выводится
 // без подзаголовка (компактность простых карточек).
-func printParamLines(w io.Writer, lang i18n.Language, values []service.CardValue, snap *catalog.Snapshot, indent string) {
+func printParamLines(w io.Writer, nm names, values []service.CardValue, snap *catalog.Snapshot, indent string) {
 	tiers := make([]catalog.Priority, len(values))
 	for i, v := range values {
 		tiers[i] = paramPriorityOf(snap, v.Parameter)
@@ -200,14 +193,13 @@ func printParamLines(w io.Writer, lang i18n.Language, values []service.CardValue
 	nested := indent + "  "
 	for i, v := range values {
 		if multiTier && (i == 0 || tiers[i] != tiers[i-1]) {
-			fmt.Fprintf(w, "%s%s\n", indent, i18n.Message(lang, string(priorityHeadMsg(tiers[i]))))
+			fmt.Fprintf(w, "%s%s\n", indent, nm.msg(priorityHeadMsg(tiers[i])))
 		}
 		pad := indent
 		if multiTier {
 			pad = nested
 		}
-		fmt.Fprintf(w, "%s%s%s\n", pad, i18n.ParameterName(lang, v.Parameter),
-			valueWithConditions(lang, v, snap))
+		fmt.Fprintf(w, "%s%s%s\n", pad, nm.ParameterName(v.Parameter), valueWithConditions(nm, v, snap))
 	}
 }
 
@@ -234,26 +226,18 @@ func priorityHeadMsg(p catalog.Priority) domain.MsgID {
 }
 
 // printAttrLines выводит значения атрибутов (записи либо исполнения)
-// строками с заданным отступом: текст/enum — текст, text_list — заметки
-// одной строкой через «; » (карточка — чтение, элемент за элементом —
-// файл наполнения), числа — компактной записью локали. Код атрибута
-// не повторяется: назначение — ключ файла наполнения, выводится
-// catalog list.
-func printAttrLines(w io.Writer, lang i18n.Language, attrs []service.CardAttribute, indent string) {
+// строками с заданным отступом: текст/enum — текст (enum-значение с
+// названием — «код (название)»), text_list — заметки одной строкой через
+// «; » (карточка — чтение, элемент за элементом — файл наполнения),
+// числа — компактной записью локали. Код атрибута не повторяется:
+// назначение — ключ файла наполнения, выводится catalog list.
+func printAttrLines(w io.Writer, nm names, attrs []service.CardAttribute, indent string) {
 	for _, a := range attrs {
-		value := ""
-		switch {
-		case a.Text != nil:
-			value = *a.Text
-		case a.Texts != nil:
-			value = strings.Join(a.Texts, "; ")
-		case a.Num != nil:
-			value = i18n.FormatNumber(lang, *a.Num)
-		case a.Bool != nil:
-			value = strconv.FormatBool(*a.Bool)
+		value := nm.attrText(a)
+		if name := nm.enumValueName(a); name != "" {
+			value = fmt.Sprintf("%s (%s)", value, name)
 		}
-		fmt.Fprintf(w, "%s%s\n", indent, i18n.Message(lang, string(domain.MsgCliFieldLine),
-			i18n.AttributeName(lang, a.Code), value))
+		fmt.Fprintf(w, "%s%s\n", indent, nm.msg(domain.MsgCliFieldLine, nm.AttributeName(a.Code), value))
 	}
 }
 
@@ -285,8 +269,8 @@ func synonymDisplay(lang i18n.Language, s service.CardSynonym) string {
 // sourceDisplay — источник данных записи для строки карточки:
 // «тип: название (год) — код [заметка места]»; список лиц и ссылок
 // опускается — карточка однострочна, полный состав — REST-карточка.
-func sourceDisplay(lang i18n.Language, s service.CardSource) string {
-	head := i18n.SourceTypeName(lang, s.Type) + ": " + s.Title
+func sourceDisplay(nm names, s service.CardSource) string {
+	head := nm.SourceTypeName(s.Type) + ": " + s.Title
 	if s.Year != nil {
 		head += fmt.Sprintf(" (%d)", *s.Year)
 	}
@@ -300,23 +284,23 @@ func sourceDisplay(lang i18n.Language, s service.CardSource) string {
 // valueWithConditions — значение параметра с единицей и условиями
 // («: » перед значением — строка группы карточки); условия — в скобках,
 // всё — по локали (этап 8.4 — инженерные приставки).
-func valueWithConditions(lang i18n.Language, v service.CardValue, snap *catalog.Snapshot) string {
-	return ": " + valueString(lang, v, snap)
+func valueWithConditions(nm names, v service.CardValue, snap *catalog.Snapshot) string {
+	return ": " + valueString(nm, v, snap)
 }
 
 // valueString — «голое» значение параметра с единицей и условиями
 // (используется и ячейками мини-матрицы группы типа).
-func valueString(lang i18n.Language, v service.CardValue, snap *catalog.Snapshot) string {
+func valueString(nm names, v service.CardValue, snap *catalog.Snapshot) string {
 	value := ""
 	switch {
 	case v.Exact != nil:
-		value = i18n.FormatValue(lang, v.Unit, *v.Exact)
+		value = nm.FormatValue(v.Unit, *v.Exact)
 	case v.Min != nil && v.Max != nil:
-		value = i18n.FormatValue(lang, v.Unit, *v.Min) + "–" + i18n.FormatValue(lang, v.Unit, *v.Max)
+		value = nm.FormatValue(v.Unit, *v.Min) + "–" + nm.FormatValue(v.Unit, *v.Max)
 	case v.Min != nil:
-		value = i18n.Message(lang, string(domain.MsgCliAtLeast), i18n.FormatValue(lang, v.Unit, *v.Min))
+		value = nm.msg(domain.MsgCliAtLeast, nm.FormatValue(v.Unit, *v.Min))
 	case v.Max != nil:
-		value = i18n.Message(lang, string(domain.MsgCliAtMost), i18n.FormatValue(lang, v.Unit, *v.Max))
+		value = nm.msg(domain.MsgCliAtMost, nm.FormatValue(v.Unit, *v.Max))
 	case v.Text != nil:
 		value = *v.Text
 	}
@@ -327,9 +311,9 @@ func valueString(lang i18n.Language, v service.CardValue, snap *catalog.Snapshot
 	for _, c := range v.Conditions {
 		unit := ""
 		if def, ok := snap.Condition(c.Condition); ok && def.Unit != "" {
-			unit = " " + i18n.UnitSymbol(lang, def.Unit)
+			unit = " " + nm.UnitSymbol(def.Unit)
 		}
-		conds = append(conds, fmt.Sprintf("%s=%s%s", c.Condition, i18n.FormatNumber(lang, c.Value), unit))
+		conds = append(conds, fmt.Sprintf("%s=%s%s", c.Condition, i18n.FormatNumber(nm.Lang, c.Value), unit))
 	}
-	return value + i18n.Message(lang, string(domain.MsgCliCondAt), joinParts(conds))
+	return value + nm.msg(domain.MsgCliCondAt, joinParts(conds))
 }

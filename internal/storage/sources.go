@@ -137,16 +137,11 @@ func scanSourceRow(sc interface{ Scan(dest ...any) error }, r *SourceRow, extra 
 // (postgres — все алфавиты; sqlite — латиница, кириллица в точном
 // регистре запасной веткой). Символы подстановки LIKE в q
 // экранируются. Лица и ссылки читаются только по строкам страницы.
-func (d *DB) LoadSourcePage(ctx context.Context, q string, limit, offset int) ([]SourceRow, int, error) {
+func (tx *Tx) LoadSourcePage(ctx context.Context, q string, limit, offset int) ([]SourceRow, int, error) {
 	if limit < 0 || offset < 0 {
 		return nil, 0, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgStoragePageInvalid, limit, offset)
 	}
-	tx, err := d.BeginReadOnly(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer tx.Rollback() //nolint:errcheck — чтение без побочных эффектов
 	args := map[string]any{"limit": limit, "offset": offset}
 	where := ""
 	if q != "" {

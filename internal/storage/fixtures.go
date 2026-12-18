@@ -3,20 +3,134 @@ package storage
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/billydos/components-catalog/internal/domain"
 )
 
 // ddlFixtures — замороженные срезы DDL прошлых версий схемы (план 09
 // §9): источник построения баз-фикстур для проверок эквивалентности
-// «свежая ≡ мигрированная» (тесты storage) и фазы migrate qa-прогонщика
+// «свежая ≡ мигрированная» (тесты storage) и фаза migrate qa-прогонщика
 // (нога postgres). Срез — дословная копия ddlStatements соответствующей
-// версии на момент её релиза: правка замороженного среза — правка
+// версии на момент её выпуска: правка замороженного среза — правка
 // истории; новая версия схемы добавляется новым ключом, существующие
-// не меняются. В производственный путь не входит.
+// не меняются. Срезы 16–18 выведены из предыдущих заменой одного-двух
+// операторов и добавлением одного (все части сами заморожены: срез 17
+// использует замороженный текст шага миграции 17); с живым ddlStatements
+// срезы общих констант не имеют. Nil — версия не зафиксирована
+// (CreateFixture отказывает). В производственный путь не входит.
 var ddlFixtures = map[int][]string{
 	SchemaBaseline: ddlStatementsV15,
+	16:             ddlStatementsV16(),
+	17:             ddlStatementsV17(),
+	18:             ddlStatementsV18(),
+}
+
+// replaceStatement возвращает копию среза с одним заменённым оператором —
+// тем, что начинается с prefix (ровно один такой обязателен); false —
+// оператор не найден либо не единственный.
+func replaceStatement(stmts []string, prefix, repl string) ([]string, bool) {
+	out := slices.Clone(stmts)
+	hit := -1
+	for i, s := range out {
+		if !strings.HasPrefix(s, prefix) {
+			continue
+		}
+		if hit >= 0 {
+			return nil, false
+		}
+		hit = i
+	}
+	if hit < 0 {
+		return nil, false
+	}
+	out[hit] = repl
+	return out, true
+}
+
+// ddlParametersV16 — таблица parameters версии 16: последней добавлена
+// колонка priority (ALTER TABLE … ADD COLUMN дописывает в конец).
+const ddlParametersV16 = `CREATE TABLE IF NOT EXISTS parameters (
+    code            TEXT PRIMARY KEY,
+    group_code      TEXT NOT NULL REFERENCES parameter_groups(code),
+    unit_code       TEXT NULL REFERENCES units(code),
+    value_type      TEXT NOT NULL,
+    value_ceiling   REAL NULL,
+    allow_negative  INTEGER NOT NULL DEFAULT 0,
+    validation_rule TEXT NULL REFERENCES validation_rules(code),
+    sort_order      INTEGER NOT NULL,
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    priority        TEXT NULL
+)`
+
+// ddlStatementsV16 — DDL версии 16 (колонка priority таблицы parameters):
+// срез версии 15 с заменённым оператором parameters.
+func ddlStatementsV16() []string {
+	stmts, ok := replaceStatement(ddlStatementsV15,
+		"CREATE TABLE IF NOT EXISTS parameters (", ddlParametersV16)
+	if !ok {
+		return nil
+	}
+	return stmts
+}
+
+// ddlStatementsV17 — DDL версии 17 (таблица catalog_names): срез версии
+// 16 плюс оператор таблицы — тот же замороженный текст, что в шаге
+// миграции 17.
+func ddlStatementsV17() []string {
+	stmts := ddlStatementsV16()
+	if stmts == nil {
+		return nil
+	}
+	return append(slices.Clone(stmts), ddlCatalogNamesV17)
+}
+
+// ddlAttributeValuesV18, ddlVariantAttributeValuesV18 — таблицы значений
+// атрибутов версии 18 (колонка lang в PK): замороженные копии.
+const ddlAttributeValuesV18 = `CREATE TABLE IF NOT EXISTS device_attribute_values (
+    device_id      INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    attribute_code TEXT NOT NULL REFERENCES attributes(code),
+    lang           TEXT NOT NULL,
+    text_value     TEXT NULL,
+    num_value      REAL NULL,
+    bool_value     INTEGER NULL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (device_id, attribute_code, lang, sort_order),
+    CHECK (bool_value IS NULL OR bool_value IN (0, 1))
+)`
+
+const ddlVariantAttributeValuesV18 = `CREATE TABLE IF NOT EXISTS device_variant_attribute_values (
+    variant_id     INTEGER NOT NULL REFERENCES device_variants(id) ON DELETE CASCADE,
+    attribute_code TEXT NOT NULL REFERENCES attributes(code),
+    lang           TEXT NOT NULL,
+    text_value     TEXT NULL,
+    num_value      REAL NULL,
+    bool_value     INTEGER NULL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (variant_id, attribute_code, lang, sort_order),
+    CHECK (bool_value IS NULL OR bool_value IN (0, 1))
+)`
+
+// ddlStatementsV18 — DDL версии 18 (язык в ключе таблиц значений
+// атрибутов): срез версии 17 с двумя заменёнными операторами.
+func ddlStatementsV18() []string {
+	stmts := ddlStatementsV17()
+	if stmts == nil {
+		return nil
+	}
+	for _, repl := range []struct{ prefix, ddl string }{
+		{"CREATE TABLE IF NOT EXISTS device_attribute_values (", ddlAttributeValuesV18},
+		{"CREATE TABLE IF NOT EXISTS device_variant_attribute_values (", ddlVariantAttributeValuesV18},
+	} {
+		next, ok := replaceStatement(stmts, repl.prefix, repl.ddl)
+		if !ok {
+			return nil
+		}
+		stmts = next
+	}
+	return stmts
 }
 
 // ddlStatementsV15 — DDL версии 15 (инвариант D11 на уровне БД: kind_code
@@ -347,7 +461,7 @@ var ddlStatementsV15 = []string{
 // вставка меты подавляют конфликты); в производственный путь не входит.
 func (d *DB) CreateFixture(ctx context.Context, version int) error {
 	stmts, ok := ddlFixtures[version]
-	if !ok {
+	if !ok || stmts == nil {
 		return fmt.Errorf("schema fixture version %d is not registered", version)
 	}
 	tx, err := d.Begin(ctx)

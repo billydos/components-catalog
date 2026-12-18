@@ -276,6 +276,21 @@ func (t *Tx) bumpRevision(ctx context.Context, key string) error {
 	return nil
 }
 
+// TryBumpCatalogRevision резервирует следующую ревизию до записи каталога.
+// Если другой импорт уже изменил исходную ревизию, возвращает false.
+// Обновление удерживает блокировку до завершения транзакции.
+func (tx *Tx) TryBumpCatalogRevision(ctx context.Context, expected int64) (bool, error) {
+	res, err := tx.exec(ctx,
+		`UPDATE schema_meta SET value = @next WHERE key = @key AND value = @expected`,
+		map[string]any{"key": metaCatalogRevision, "expected": strconv.FormatInt(expected, 10),
+			"next": strconv.FormatInt(expected+1, 10)})
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // BumpCatalogRevision инкрементирует catalog_revision (транзакция меняет
 // каталог).
 func (t *Tx) BumpCatalogRevision(ctx context.Context) error {

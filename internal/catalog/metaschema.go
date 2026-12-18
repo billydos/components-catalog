@@ -17,16 +17,25 @@ import (
 // непустой — вход отвергается целиком (частичное применение запрещено):
 // проблемы самопроверки входа исключают и перенос строк в снимок, и проверку
 // метасхемы — вердикт (непустой список проблем) от этого не меняется.
-// base = nil означает пустой каталог (сидирование).
+// base = nil означает пустой каталог (сидирование). Хранимые названия
+// строк входа замещаются слитым набором (D14): группы снимка, перекрытые
+// группами входа.
 func ApplyCatalog(base *Snapshot, in Input) (*Snapshot, []Problem) {
 	out := base.Clone()
 	probs := validateInputSelf(in)
+	probs = append(probs, validateNames(in)...)
 	if len(probs) > 0 {
 		return out, probs
 	}
 	in = FillDefaults(base, in)
 	applyInput(out, in)
-	return out, append(probs, validateMetaschema(out)...)
+	applyNames(out, in)
+	probs = validateMetaschema(out)
+	if len(probs) == 0 {
+		// Сначала сообщаем об ошибках самой строки, затем проверяем смену типа.
+		probs = validateTypeChanges(base, in)
+	}
+	return out, probs
 }
 
 // metaProblem — проблема метасхемы: ошибка импорта каталога.
@@ -205,9 +214,10 @@ func indexRows[K comparable, V any](rows []V, key func(V) K) map[K]int {
 // заполнены значениями снимка. Экспорт опускает нулевой sort_order и пустую
 // градацию, поэтому «не задано» во входе — не «первая позиция» и не
 // «secondary», а «сохранить действующее»: краткая строка расширения не
-// сбивает порядок и градацию действующих строк каталога. Явно заданные
-// значения и новые строки не затрагиваются; вход не мутируется — копируются
-// только изменённые срезы.
+// сбивает порядок и градацию действующих строк каталога. То же — для
+// хранимых названий (D14): группы названий строки без ключа во входе
+// переписываются из снимка. Явно заданные значения и новые строки не
+// затрагиваются; вход не мутируется — копируются только изменённые срезы.
 func FillDefaults(base *Snapshot, in Input) Input {
 	if len(in.Groups) > 0 {
 		groups := append([]GroupDef(nil), in.Groups...)
@@ -247,7 +257,7 @@ func FillDefaults(base *Snapshot, in Input) Input {
 		}
 		in.Attributes = attributes
 	}
-	return in
+	return fillNameDefaults(base, in)
 }
 
 // applyInput — перенос строк входа в снимок (upsert по коду; при дубликатах
@@ -556,7 +566,8 @@ func validateMetaschema(out *Snapshot) []Problem {
 		if !a.Type.Valid() {
 			probs = append(probs, metaProblem(domain.MsgMetaAttrValueType, a.Code, string(a.Type)))
 		} else {
-			if (a.Type == AttrText || a.Type == AttrTextList || a.Type == AttrEnum) && a.Unit != "" {
+			if (a.Type.Localizable() || a.Type == AttrText || a.Type == AttrTextList ||
+				a.Type == AttrEnum) && a.Unit != "" {
 				probs = append(probs, metaProblem(domain.MsgMetaAttrUnitForbidden, a.Code, string(a.Type)))
 			}
 			if a.Type == AttrEnum && len(a.EnumValues) == 0 {

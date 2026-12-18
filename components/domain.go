@@ -29,6 +29,17 @@ const (
 	SystemOther = domain.SystemOther
 )
 
+// Коды языков локализуемых данных (D14: названия каталога, введённые
+// данными, и варианты локализуемых текстов записей); реестр закрыт кодом,
+// IsValid проверяет принадлежность.
+
+type Language = domain.Language
+
+const (
+	LanguageEn = domain.LanguageEn
+	LanguageRu = domain.LanguageRu
+)
+
 // Поле разбора обозначения (текстовое либо числовое) и результат разбора
 // Designations.Parse: класс, система, каноническое обозначение, поля.
 

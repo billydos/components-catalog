@@ -202,6 +202,20 @@ func (s *SourceService) ListSources(ctx context.Context) ([]SourceInput, error) 
 // 1 ≤ limit ≤ SourcesLimitMax, offset ≥ 0 (встраиваемым потребителям
 // Go API — тот же контракт, что у REST).
 func (s *SourceService) Page(ctx context.Context, q SourcesQuery) (SourcesPage, error) {
+	tx, err := s.app.db.BeginReadOnly(ctx)
+	if err != nil {
+		return SourcesPage{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck — транзакция чтения
+	return sourcePage(ctx, tx, q)
+}
+
+// SourcePage читает страницу реестра в том же снимке, что и названия типов.
+func (rv *ReadView) SourcePage(ctx context.Context, q SourcesQuery) (SourcesPage, error) {
+	return sourcePage(ctx, rv.tx, q)
+}
+
+func sourcePage(ctx context.Context, tx *storage.Tx, q SourcesQuery) (SourcesPage, error) {
 	if q.Limit < 1 || q.Limit > SourcesLimitMax {
 		return SourcesPage{}, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgApiLimitRange, SourcesLimitMax)
@@ -210,7 +224,7 @@ func (s *SourceService) Page(ctx context.Context, q SourcesQuery) (SourcesPage, 
 		return SourcesPage{}, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgApiOffsetNonNeg)
 	}
-	rows, total, err := s.app.db.LoadSourcePage(ctx,
+	rows, total, err := tx.LoadSourcePage(ctx,
 		strings.TrimSpace(q.Q), q.Limit, q.Offset)
 	if err != nil {
 		return SourcesPage{}, err

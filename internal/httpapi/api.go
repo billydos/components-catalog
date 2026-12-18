@@ -405,15 +405,16 @@ func catalogETag(rev int64, lang i18n.Language) string {
 	return fmt.Sprintf(`"catalog-%d-%s"`, rev, lang)
 }
 
-// searchETag — сильный ETag страницы поиска: data_revision, хэш
-// канонической строки запроса и локаль представления
-// («data-<n>-<hash>-<lang>»): имена параметров отсортированы, пары
-// name=value через «&» (повторяемый параметр id входит каждым значением —
-// id=1&id=2; порядок значим: без sort порядок выдачи следует порядку
-// передачи id). Страница локализуется (D9), ETag идентифицирует
-// представление конкретного запроса и локали, а не любые фильтры
-// с той же ревизией (RFC 9110); hash — FNV-1a 64.
-func searchETag(dataRev int64, values url.Values, lang i18n.Language) string {
+// searchETag — сильный ETag страницы поиска и реестра источников:
+// catalog_revision, data_revision, хэш канонической строки запроса и
+// локаль представления («data-<c>-<d>-<hash>-<lang>»): имена параметров
+// отсортированы, пары name=value через «&» (повторяемый параметр id входит
+// каждым значением — id=1&id=2; порядок значим: без sort порядок выдачи
+// следует порядку передачи id). Страница локализуется (D9) и несёт
+// названия объектов каталога, в том числе хранимые (D14), поэтому ETag
+// идентифицирует представление конкретного запроса, каталога и локали,
+// а не любые фильтры с той же ревизией данных (RFC 9110); hash — FNV-1a 64.
+func searchETag(catalogRev, dataRev int64, values url.Values, lang i18n.Language) string {
 	names := slices.Sorted(maps.Keys(values))
 	h := fnv.New64a()
 	for i, name := range names {
@@ -426,7 +427,7 @@ func searchETag(dataRev int64, values url.Values, lang i18n.Language) string {
 			h.Write([]byte(v))
 		}
 	}
-	return fmt.Sprintf(`"data-%d-%016x-%s"`, dataRev, h.Sum64(), lang)
+	return fmt.Sprintf(`"data-%d-%d-%016x-%s"`, catalogRev, dataRev, h.Sum64(), lang)
 }
 
 // statsETag — сильный ETag фасетных агрегатов GET /stats?kind=:

@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/billydos/components-catalog/internal/catalog"
@@ -119,7 +121,7 @@ VALUES (@code, @section, @sort)`,
 			return err
 		}
 	}
-	return nil
+	return t.writeNames(ctx, in)
 }
 
 func (t *Tx) writeParameters(ctx context.Context, rows []catalog.ParameterDef) error {
@@ -252,13 +254,66 @@ VALUES (@code, @group, @vtype, @unit, @rule, @sort, @active)`,
 	return nil
 }
 
+// writeNames замещает хранимые названия по группам входа (D14): каждая
+// группа с ключом во входе (NameKey карты Names) удаляется и вставляется
+// из полного набора входа — одной транзакцией со строкой определения;
+// ключ с пустой картой снимает названия группы, группы без ключа не
+// трогаются. Сервисный путь передаёт вход после FillDefaults (группы
+// снимка, перекрытые группами входа), поэтому названия enum-значений,
+// выбывших из списка строки, доходят сюда пустыми группами и уходят из
+// хранилища. Удаление — пакетными операторами по ключам в каноническом
+// порядке (параллельные писатели берут строки в одном порядке).
+func (t *Tx) writeNames(ctx context.Context, in catalog.Input) error {
+	if len(in.Names) == 0 {
+		return nil
+	}
+	keys := make([]catalog.NameKey, 0, len(in.Names))
+	for key := range in.Names {
+		if key.Code != "" {
+			keys = append(keys, key)
+		}
+	}
+	slices.SortFunc(keys, catalog.CompareNameKeys)
+	const groupsPerStmt = 50 // аргументов в операторе ≤ 4·50 — в пределах лимита sqlite
+	for start := 0; start < len(keys); start += groupsPerStmt {
+		end := min(start+groupsPerStmt, len(keys))
+		var sb strings.Builder
+		sb.WriteString(`DELETE FROM catalog_names WHERE `)
+		args := make(map[string]any, (end-start)*4)
+		for i := start; i < end; i++ {
+			if i > start {
+				sb.WriteString(` OR `)
+			}
+			prefix := "e" + strconv.Itoa(i) // ключи аргументов — по индексу группы
+			fmt.Fprintf(&sb, `(entity = @%[1]s AND code = @c%[2]d AND value = @v%[2]d AND field = @f%[2]d)`, prefix, i)
+			args[prefix] = string(keys[i].Entity)
+			args["c"+strconv.Itoa(i)] = keys[i].Code
+			args["v"+strconv.Itoa(i)] = keys[i].Value
+			args["f"+strconv.Itoa(i)] = keys[i].Field
+		}
+		if _, err := t.exec(ctx, sb.String(), args); err != nil {
+			return err
+		}
+	}
+	rows := in.NameRows()
+	if len(rows) == 0 {
+		return nil
+	}
+	batch := make([][]any, len(rows))
+	for i, r := range rows {
+		batch[i] = []any{string(r.Entity), r.Code, r.Value, r.Field, r.Lang, r.Text}
+	}
+	return t.insertMulti(ctx, "catalog_names",
+		"entity, code, value, field, lang, text_value", batch)
+}
+
 // insertMulti — многострочная вставка INSERT INTO … VALUES … с атомарным
 // подавлением конфликта уникальности (ON CONFLICT DO NOTHING — параллельный
 // писатель postgres); чанки ограничивают число аргументов оператора, как
 // батч-вставки devices.go: сидирование каталога — сотни строк, построчные
 // вставки стоили бы сотен round-trip'ов.
 func (t *Tx) insertMulti(ctx context.Context, table, cols string, rows [][]any) error {
-	const rowsPerStmt = 100 // аргументов в операторе ≤ 5·100 — в пределах лимита sqlite
+	const rowsPerStmt = 100 // аргументов в операторе ≤ 6·100 — в пределах лимита sqlite
 	for start := 0; start < len(rows); start += rowsPerStmt {
 		end := min(start+rowsPerStmt, len(rows))
 		var sb strings.Builder

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
 	"github.com/billydos/components-catalog/internal/service"
 	"github.com/billydos/components-catalog/internal/storage"
@@ -631,9 +632,10 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 	t.Run("NDJSONCatalogBeforeRecords", func(t *testing.T) {
 		app := openApp(t, factory)
 		good := filepath.Join(t.TempDir(), "good.ndjson")
+		// Новые коды несут название на en (правило импорта, D14).
 		write(t, good,
-			`{"catalog": {"parameter_groups": [ { "code": "env", "section": "environment" } ]}}`+"\n"+
-				`{"catalog": {"parameters": [ { "code": "vibration", "group": "env", "value_type": "text" } ]}}`+"\n"+
+			`{"catalog": {"parameter_groups": [ { "code": "env", "section": "environment", "name": {"en": "environment"} } ]}}`+"\n"+
+				`{"catalog": {"parameters": [ { "code": "vibration", "group": "env", "value_type": "text", "name": {"en": "vibration"} } ]}}`+"\n"+
 				`{"transistors": { "name": "КТ315Б", "environment": [ { "parameter": "vibration", "text": "до 10 g" } ] }}`+"\n")
 		rep := importFile(t, app, good, false)
 		if rep.HasIssues() || rep.CatalogApplied != true || rep.Added != 1 {
@@ -659,10 +661,17 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		file := filepath.Join(t.TempDir(), "catrec.jsonc")
 		write(t, file, `{
 			"catalog": {
-				"attributes": [ { "code": "coating", "type": "enum", "enum_values": ["лак", "эмаль"] } ]
+				"attributes": [ {
+					"code": "coating", "type": "enum", "enum_values": ["lacquer", "enamel"],
+					"name": { "en": "coating", "ru": "покрытие" },
+					"enum_names": {
+						"lacquer": { "en": "lacquer", "ru": "лак" },
+						"enamel":  { "en": "enamel", "ru": "эмаль" }
+					}
+				} ]
 			},
 			"diodes": [
-				{ "name": "Д226", "system": "other", "attributes": { "coating": "лак" } }
+				{ "name": "Д226", "system": "other", "attributes": { "coating": "lacquer" } }
 			]
 		}`)
 		rep := importFile(t, app, file, false)
@@ -676,12 +685,38 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		if len(card.Attributes) != 1 || card.Attributes[0].Code != "coating" {
 			t.Fatalf("атрибут нового каталога не применён: %+v", card.Attributes)
 		}
+		// Названия введённого данными кода и его enum-значений — в снимке.
+		snap, err := app.Snapshot(context.Background())
+		if err != nil {
+			t.Fatalf("снимок: %v", err)
+		}
+		if names := snap.NamesOf(catalog.DefinitionName(catalog.NameAttributes, "coating", catalog.NameField)); names["ru"] != "покрытие" {
+			t.Fatalf("названия атрибута: %v", names)
+		}
+		if names := snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "enamel")); names["en"] != "enamel" {
+			t.Fatalf("названия enum-значения: %v", names)
+		}
+
+		// Новый код без названия на en отвергается (правило импорта, D14):
+		// каталог не применяется, проблема корневого уровня — первая,
+		// запись получает собственную проблему (неизвестный атрибут).
+		unnamed := filepath.Join(t.TempDir(), "unnamed.jsonc")
+		write(t, unnamed, `{
+			"catalog": { "attributes": [ { "code": "finish", "type": "text" } ] },
+			"diodes": [ { "name": "Д227", "system": "other", "attributes": { "finish": "x" } } ]
+		}`)
+		rep = importFile(t, app, unnamed, false)
+		if rep.CatalogApplied || rep.Added != 0 || rep.Rejected != 1 || len(rep.Issues) != 2 ||
+			rep.Issues[0].MsgID != domain.MsgMetaNameEnRequired ||
+			rep.Issues[0].String() != `catalog: section attributes: new definition «finish» requires a name in English ("name": {"en": …})` {
+			t.Fatalf("импорт без name.en: %+v; %v", rep, issueMessages(rep.Issues))
+		}
 	})
 
 	t.Run("CatalogImportIdempotent", func(t *testing.T) {
 		app := openApp(t, factory)
 		file := filepath.Join(t.TempDir(), "cat.jsonc")
-		write(t, file, `{"catalog": {"categories": [ { "code": "choke" } ]}}`)
+		write(t, file, `{"catalog": {"categories": [ { "code": "choke", "name": { "en": "choke", "ru": "дроссель" } } ]}}`)
 		rep, err := importCatalogFile(t, app, file, false)
 		if err != nil || !rep.CatalogApplied {
 			t.Fatalf("первичный импорт: %v %+v", err, rep)
@@ -719,8 +754,8 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		// различий, невидимых повторному импорту).
 		nd := filepath.Join(t.TempDir(), "cat.ndjson")
 		write(t, nd,
-			`{"catalog": {"categories": [ { "code": "ndchoke" } ]}}`+"\n"+
-				`{"catalog": {"units": [ { "code": "ndu" } ]}}`+"\n")
+			`{"catalog": {"categories": [ { "code": "ndchoke", "name": { "en": "choke (ndjson)" } } ]}}`+"\n"+
+				`{"catalog": {"units": [ { "code": "ndu", "name": { "en": "ndu", "ru": "ндю" }, "symbol": { "en": "ndu" } } ]}}`+"\n")
 		rep, err = importCatalogFile(t, app, nd, false)
 		if err != nil || !rep.CatalogApplied {
 			t.Fatalf("первичный ndjson: %v %+v", err, rep)
@@ -1299,6 +1334,104 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		}
 	})
 
+	t.Run("CatalogUpdatePreservesTranslations", func(t *testing.T) {
+		app := openApp(t, factory)
+		ctx := context.Background()
+		file := filepath.Join(t.TempDir(), "translations.jsonc")
+		write(t, file, `{"catalog":{"categories":[{"code":"custom","name":{"en":"custom","ru":"особый"}}]},
+			"transistors":[{"name":"МП39","system":"other","attributes":{"notes":{"ru":["один","два"]}}}]}`)
+		if rep := importFile(t, app, file, false); rep.HasIssues() || !rep.CatalogApplied || rep.Added != 1 {
+			t.Fatalf("начальное наполнение: %+v", rep)
+		}
+		before, err := app.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			section string
+			want    domain.MsgID
+		}{
+			{name: "listToScalar", section: `"attributes":[{"code":"notes","type":"ltext"}]`, want: domain.MsgMetaAttrTypeChange},
+			{name: "replace", section: `"categories":[{"code":"custom","name":{"ru":"новый"}}]`, want: domain.MsgMetaNameEnMissing},
+			{name: "clear", section: `"units":[{"code":"V","name":{}}]`, want: domain.MsgMetaNameEnMissing},
+			{name: "omitted", section: `"categories":[{"code":"custom"}]`},
+			{name: "null", section: `"categories":[{"code":"custom","name":null}]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				write(t, file, `{"catalog":{`+tc.section+`}}`)
+				for _, dry := range []bool{true, false} {
+					rep := importFile(t, app, file, dry)
+					if rep.CatalogApplied || (tc.want == "" && rep.HasIssues()) ||
+						(tc.want != "" && (len(rep.Issues) != 1 || rep.Issues[0].MsgID != tc.want)) {
+						t.Fatalf("dry_run=%v, ожидалось %q, отчёт %+v", dry, tc.want, rep)
+					}
+				}
+			})
+		}
+		after, err := app.Snapshot(ctx)
+		if err != nil || after.Revision != before.Revision || !catalog.RowsEqual(before, after) {
+			t.Fatalf("каталог изменился: %v", err)
+		}
+		card, found, err := app.Services().Devices.Get(ctx, domain.KindTransistor, "МП39")
+		if err != nil || !found || len(card.Attributes) != 1 || len(card.Attributes[0].Localized) != 1 ||
+			!slices.Equal(card.Attributes[0].Localized[0].Texts, []string{"один", "два"}) {
+			t.Fatalf("список после отказа: %+v, %v", card, err)
+		}
+	})
+
+	t.Run("CatalogClearedNamesRoundTrip", func(t *testing.T) {
+		ctx := context.Background()
+		for _, format := range []Format{FormatJSONC, FormatYAML, FormatNDJSON} {
+			t.Run(string(format), func(t *testing.T) {
+				src := openApp(t, factory)
+				snap, err := src.Snapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				unit, hasUnit := snap.Unit("V")
+				sys, hasSystem := snap.System("gost")
+				attr, hasAttr := snap.Attribute("functionalChar")
+				if !hasUnit || !hasSystem || !hasAttr {
+					t.Fatal("в сиде нет V, gost или functionalChar")
+				}
+				in := catalog.Input{
+					Units:      []catalog.UnitDef{unit},
+					Systems:    []catalog.SystemDef{sys},
+					Attributes: []catalog.AttributeDef{*attr},
+					Names: map[catalog.NameKey]catalog.Localized{
+						catalog.DefinitionName(catalog.NameUnits, "V", catalog.SymbolField):           {},
+						catalog.DefinitionName(catalog.NameSystems, "gost", catalog.DescriptionField): {},
+						catalog.EnumValueName(catalog.NameAttributes, "functionalChar", "linear"):     {},
+					},
+				}
+				if changed, err := src.Services().Catalog.Import(ctx, in); err != nil || !changed {
+					t.Fatalf("очистка названий: %v", err)
+				}
+				want, err := src.Snapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var buf bytes.Buffer
+				if err := New(src).ExportCatalog(ctx, &buf, format); err != nil {
+					t.Fatal(err)
+				}
+				// На PostgreSQL фабрика заново создаёт таблицы в той же базе.
+				dst := openApp(t, factory)
+				for _, changed := range []bool{true, false} {
+					rep, err := New(dst).ImportCatalogFile(ctx, bytes.NewReader(buf.Bytes()), "catalog."+string(format), false)
+					if err != nil || rep.HasIssues() || rep.CatalogApplied != changed {
+						t.Fatalf("импорт, ожидалось изменение=%v: %v %+v", changed, err, rep)
+					}
+				}
+				got, err := dst.Snapshot(ctx)
+				if err != nil || !catalog.RowsEqual(want, got) {
+					t.Fatalf("каталог после переноса отличается от исходного: %v", err)
+				}
+			})
+		}
+	})
+
 	t.Run("CatalogExportRoundTrip", func(t *testing.T) {
 		app := openApp(t, factory)
 		for _, format := range []Format{FormatJSONC, FormatYAML, FormatNDJSON} {
@@ -1332,6 +1465,210 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 			if !strings.EqualFold(buf.String(), buf2.String()) && buf.String() != buf2.String() {
 				t.Fatalf("экспорт каталога %s недетерминирован", format)
 			}
+		}
+	})
+
+	// Локализуемые значения (D14): объект «код языка → текст» читается во
+	// всех форматах, карточка отдаёт варианты по языкам, экспорт пишет
+	// объект (языки по коду), повторный импорт экспорта — Skipped.
+	t.Run("LocalizedTextsRoundTrip", func(t *testing.T) {
+		sources := map[Format]string{
+			FormatJSONC: `{
+			"transistors": [
+				{ "name": "МП39", "system": "other", "attributes": {
+					"description": { "ru": "низкочастотный", "en": "low-frequency" },
+					"notes": { "ru": ["заметка один", "заметка два"], "en": ["note one"] } } }
+			]
+		}`,
+			FormatYAML: "transistors:\n" +
+				"  - name: МП39\n" +
+				"    system: other\n" +
+				"    attributes:\n" +
+				"      description:\n" +
+				"        ru: низкочастотный\n" +
+				"        en: low-frequency\n" +
+				"      notes:\n" +
+				"        ru:\n" +
+				"          - заметка один\n" +
+				"          - заметка два\n" +
+				"        en:\n" +
+				"          - note one\n",
+			FormatNDJSON: `{"transistors": { "name": "МП39", "system": "other", "attributes": {` +
+				` "description": { "ru": "низкочастотный", "en": "low-frequency" },` +
+				` "notes": { "ru": ["заметка один", "заметка два"], "en": ["note one"] } } }}` + "\n",
+		}
+		for _, format := range []Format{FormatJSONC, FormatYAML, FormatNDJSON} {
+			app := openApp(t, factory)
+			file := filepath.Join(t.TempDir(), "localized."+string(format))
+			write(t, file, sources[format])
+			rep := importFile(t, app, file, false)
+			if rep.HasIssues() || rep.Added != 1 {
+				t.Fatalf("импорт %s: %+v; %v", format, rep, issueMessages(rep.Issues))
+			}
+			card, found, err := app.Services().Devices.Get(context.Background(), domain.KindTransistor, "МП39")
+			if err != nil || !found {
+				t.Fatalf("карточка %s: %v %v", format, found, err)
+			}
+			var desc, notes *service.CardAttribute
+			for i := range card.Attributes {
+				switch card.Attributes[i].Code {
+				case "description":
+					desc = &card.Attributes[i]
+				case "notes":
+					notes = &card.Attributes[i]
+				}
+			}
+			if desc == nil || len(desc.Localized) != 2 || *desc.Localized[0].Text != "low-frequency" ||
+				*desc.Localized[1].Text != "низкочастотный" {
+				t.Fatalf("description %s: %+v", format, desc)
+			}
+			if notes == nil || len(notes.Localized) != 2 || len(notes.Localized[0].Texts) != 1 ||
+				len(notes.Localized[1].Texts) != 2 {
+				t.Fatalf("notes %s: %+v", format, notes)
+			}
+			var buf bytes.Buffer
+			if err := New(app).Export(context.Background(), &buf, format, nil); err != nil {
+				t.Fatalf("экспорт %s: %v", format, err)
+			}
+			exported := buf.String()
+			for _, want := range []string{"low-frequency", "низкочастотный", "note one", "заметка два"} {
+				if !strings.Contains(exported, want) {
+					t.Fatalf("экспорт %s не содержит %q: %s", format, want, exported)
+				}
+			}
+			file2 := filepath.Join(t.TempDir(), "localized-export."+string(format))
+			write(t, file2, exported)
+			rep = importFile(t, app, file2, false)
+			if rep.HasIssues() || rep.Skipped != rep.Records || rep.Records != 1 {
+				t.Fatalf("повторный импорт %s: %+v; %v", format, rep, issueMessages(rep.Issues))
+			}
+		}
+	})
+
+	// Хранимые названия каталога (D14): name, symbol и enum_names введённой
+	// строкой читаются, хранятся и пишутся экспортом; повторный импорт
+	// экспорта ничего не меняет; простая строка вместо объекта — проблема.
+	t.Run("CatalogNamesRoundTrip", func(t *testing.T) {
+		app := openApp(t, factory)
+		file := filepath.Join(t.TempDir(), "names.jsonc")
+		write(t, file, `{ "catalog": { "units": [ { "code": "kV",
+			"name": { "en": "kilovolt", "ru": "киловольт" },
+			"symbol": { "en": "kV", "ru": "кВ" } } ] } }`)
+		if rep, err := importCatalogFile(t, app, file, false); err != nil || !rep.CatalogApplied {
+			t.Fatalf("импорт названий: %v %+v", err, rep)
+		}
+		for _, format := range []Format{FormatJSONC, FormatYAML, FormatNDJSON} {
+			var buf bytes.Buffer
+			if err := New(app).ExportCatalog(context.Background(), &buf, format); err != nil {
+				t.Fatalf("экспорт каталога %s: %v", format, err)
+			}
+			if !strings.Contains(buf.String(), "kilovolt") || !strings.Contains(buf.String(), "киловольт") ||
+				!strings.Contains(buf.String(), "enum_names") {
+				t.Fatalf("экспорт каталога %s без названий: %s", format, buf.String())
+			}
+			name := "names-export." + string(format)
+			if format == FormatJSONC {
+				name = "names-export.jsonc"
+			}
+			out := filepath.Join(t.TempDir(), name)
+			write(t, out, buf.String())
+			f, err := os.Open(out)
+			if err != nil {
+				t.Fatalf("открытие: %v", err)
+			}
+			rep, err := New(app).ImportCatalogFile(context.Background(), f, out, false)
+			f.Close()
+			if err != nil || rep.HasIssues() || rep.CatalogApplied {
+				t.Fatalf("повторный импорт %s: %v %+v; %v", format, err, rep, issueMessages(rep.Issues))
+			}
+		}
+
+		// Форма названий: строка вместо объекта, пустой текст языка,
+		// негодный элемент enum_names — проблемы читателя.
+		for _, c := range []struct{ name, body, want string }{
+			{"строка вместо объекта", `{ "code": "MV", "name": "megavolt" }`,
+				`catalog: section units, «MV»: field "name" must be an object «language code → non-empty string»`},
+			{"пустой текст языка", `{ "code": "MV", "name": { "en": "  " } }`,
+				`catalog: section units, «MV»: field "name": a non-empty string is expected for language «en»`},
+			{"enum_names не объект", `{ "code": "MV", "enum_names": [] }`,
+				`catalog: section units, «MV»: unknown field «enum_names» (allowed: code, name, symbol)`},
+		} {
+			bad := filepath.Join(t.TempDir(), "bad.jsonc")
+			write(t, bad, `{ "catalog": { "units": [ `+c.body+` ] } }`)
+			rep, err := importCatalogFile(t, app, bad, false)
+			if err != nil || len(rep.Issues) != 1 || rep.Issues[0].String() != c.want {
+				t.Errorf("%s: %v %+v; %v", c.name, err, rep, issueMessages(rep.Issues))
+			}
+		}
+		for _, c := range []struct{ name, enumNames, want string }{
+			{"пустой ключ", `{"":{"en":"overwritten"}}`,
+				"catalog: «finish»: enum value «» must be non-empty without leading or trailing whitespace"},
+			{"пробельный ключ", `{" ":{"en":"overwritten"}}`,
+				"catalog: «finish»: enum value « » must be non-empty without leading or trailing whitespace"},
+			{"повтор после обрезки", `{"a":{"en":"first"}," a ":{"en":"second"}}`,
+				"catalog: section attributes, «finish»: duplicate key «a» in enum_names"},
+			{"очистка неизвестного значения", `{"b":{}}`,
+				"catalog: «finish»: name refers to enum value «b» that is not in the list"},
+			{"значение не объект", `{ "a": "x" }`,
+				`catalog: section attributes, «finish»: field "enum_names": an object «language code → non-empty string» is expected for value «a»`},
+			{"пустой текст языка значения", `{ "a": { "en": "  " } }`,
+				`catalog: section attributes, «finish»: field "enum_names": a non-empty string is expected for value «a» in language «en»`},
+			{"элемент языка не строка", `{ "a": { "en": 5 } }`,
+				`catalog: section attributes, «finish»: field "enum_names": a non-empty string is expected for value «a» in language «en»`},
+		} {
+			bad := filepath.Join(t.TempDir(), "bad-enum.jsonc")
+			write(t, bad, `{ "catalog": { "attributes": [ { "code": "finish", "type": "enum",
+				"enum_values": ["a"], "name": {"en": "finish"}, "enum_names": `+c.enumNames+` } ] } }`)
+			rep, err := importCatalogFile(t, app, bad, false)
+			if err != nil || rep.CatalogApplied || len(rep.Issues) != 1 || rep.Issues[0].String() != c.want {
+				t.Errorf("%s: %v %+v; %v", c.name, err, rep, issueMessages(rep.Issues))
+			}
+		}
+	})
+
+	// Усечение enum-списка атрибута с хранимыми названиями значений — один
+	// шаг: dry-run и применение дают один вердикт, названия выбывшего
+	// значения уходят из снимка; код с пробелами в имени языка не сливается
+	// с кодом без пробелов, а отвергается.
+	t.Run("CatalogEnumTrimWithNames", func(t *testing.T) {
+		app := openApp(t, factory)
+		ctx := context.Background()
+		introduce := filepath.Join(t.TempDir(), "coating.jsonc")
+		write(t, introduce, `{ "catalog": { "attributes": [ { "code": "coating", "type": "enum",
+			"enum_values": ["lacquer", "enamel"], "name": {"en": "coating"},
+			"enum_names": { "lacquer": {"en": "lacquer"}, "enamel": {"en": "enamel"} } } ] } }`)
+		if rep, err := importCatalogFile(t, app, introduce, false); err != nil || !rep.CatalogApplied {
+			t.Fatalf("введение: %v %+v", err, rep)
+		}
+		trim := filepath.Join(t.TempDir(), "coating-trim.jsonc")
+		write(t, trim, `{ "catalog": { "attributes": [ { "code": "coating", "type": "enum",
+			"enum_values": ["enamel"], "name": {"en": "coating"} } ] } }`)
+		dry, err := importCatalogFile(t, app, trim, true)
+		if err != nil || dry.HasIssues() {
+			t.Fatalf("dry-run усечения: %v %+v; %v", err, dry, issueMessages(dry.Issues))
+		}
+		if rep, err := importCatalogFile(t, app, trim, false); err != nil || !rep.CatalogApplied || rep.HasIssues() {
+			t.Fatalf("усечение: %v %+v; %v", err, rep, issueMessages(rep.Issues))
+		}
+		snap, err := app.Snapshot(ctx)
+		if err != nil {
+			t.Fatalf("снимок: %v", err)
+		}
+		if snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "lacquer")) != nil ||
+			snap.NamesOf(catalog.EnumValueName(catalog.NameAttributes, "coating", "enamel"))["en"] != "enamel" {
+			t.Fatalf("названия после усечения: %+v", snap.Names)
+		}
+		if rep, err := importCatalogFile(t, app, trim, false); err != nil || rep.CatalogApplied {
+			t.Fatalf("повторное усечение меняет каталог: %v %+v", err, rep)
+		}
+
+		// Код языка с пробелами — неизвестный язык (варианты не сливаются).
+		padded := filepath.Join(t.TempDir(), "padded.jsonc")
+		write(t, padded, `{"catalog": {"units": [ { "code": "MV", "name": {" en": "megavolt"} } ] }}`)
+		rep, err := importCatalogFile(t, app, padded, false)
+		if err != nil || len(rep.Issues) != 1 || rep.Issues[0].String() !=
+			`catalog: section units, «MV»: unknown language code « en»` {
+			t.Fatalf("код языка с пробелами: %v %+v; %v", err, rep, issueMessages(rep.Issues))
 		}
 	})
 

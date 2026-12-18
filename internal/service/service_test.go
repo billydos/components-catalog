@@ -202,6 +202,10 @@ func seedTransistors(t *testing.T, svc *DeviceService) {
 func runSuite(t *testing.T, factory configFactory) {
 	t.Run("upsert sections", func(t *testing.T) { suiteUpsertSections(t, factory) })
 	t.Run("attributes text_list", func(t *testing.T) { suiteAttrTextList(t, factory) })
+	t.Run("localized attributes", func(t *testing.T) { suiteLocalizedAttributes(t, factory) })
+	t.Run("empty section idempotent", func(t *testing.T) { suiteEmptySectionIdempotent(t, factory) })
+	t.Run("concurrent catalog names", func(t *testing.T) { suiteConcurrentNames(t, factory) })
+	t.Run("catalog enum names", func(t *testing.T) { suiteCatalogEnumNames(t, factory) })
 	t.Run("atomic on error", func(t *testing.T) { suiteAtomicOnError(t, factory) })
 	t.Run("write phase rollback", func(t *testing.T) { suiteWritePhaseRollback(t, factory) })
 	t.Run("variants", func(t *testing.T) { suiteVariants(t, factory) })
@@ -2318,9 +2322,13 @@ func suiteRevisions(t *testing.T, factory configFactory) {
 		t.Fatalf("data_revision при Skipped: %d → %d", dataAfter, dataAgain)
 	}
 
-	// Импорт каталога меняет только catalog_revision.
+	// Импорт каталога меняет только catalog_revision (новый код несёт
+	// название на en — правило импорта, D14).
 	changed, err := app.Services().Catalog.Import(ctx, catalog.Input{
 		Units: []catalog.UnitDef{{Code: "test_unit"}},
+		Names: map[catalog.NameKey]catalog.Localized{
+			{Entity: catalog.NameUnits, Code: "test_unit", Field: catalog.NameField}: {"en": "test unit"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("импорт каталога: %v", err)
@@ -2610,18 +2618,31 @@ func suiteCatalogImport(t *testing.T, factory configFactory) {
 	svc := app.Services().Devices
 	cat := app.Services().Catalog
 
-	// Новый код словаря — данными каталога.
+	// Новый код словаря — данными каталога; без названия на en новый код
+	// отвергается (правило импорта, D14), с названием — применяется и
+	// читается обратно из хранилища.
 	_, err := cat.Import(ctx, catalog.Input{
+		Categories: []catalog.CategoryDef{{Code: "choke"}},
+	})
+	if de, ok := domain.AsError(err); !ok || de.MsgID != domain.MsgMetaNameEnRequired {
+		t.Fatalf("новый код без name.en: ожидалась meta_name_en_required, получено %v", err)
+	}
+	if _, err := cat.Import(ctx, catalog.Input{
 		Categories: []catalog.CategoryDef{
 			{Code: "choke"},
 		},
-	})
-	if err != nil {
+		Names: map[catalog.NameKey]catalog.Localized{
+			{Entity: catalog.NameCategories, Code: "choke", Field: catalog.NameField}: {"en": "choke", "ru": "дроссель"},
+		},
+	}); err != nil {
 		t.Fatalf("импорт категории: %v", err)
 	}
 	snap, err := cat.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("снимок: %v", err)
+	}
+	if names := snap.NamesOf(catalog.DefinitionName(catalog.NameCategories, "choke", catalog.NameField)); names["ru"] != "дроссель" {
+		t.Fatalf("хранимые названия категории: %v", names)
 	}
 	if _, ok := snap.Category("choke"); !ok {
 		t.Fatal("категория не появилась в снимке")
@@ -2903,6 +2924,9 @@ func TestDeleteKindBySnapshot(t *testing.T) {
 	// (записи нет — false, но не kind_unknown).
 	if _, err := app.Services().Catalog.Import(ctx, catalog.Input{
 		Kinds: []catalog.KindDef{{Code: "thyristor"}},
+		Names: map[catalog.NameKey]catalog.Localized{
+			{Entity: catalog.NameKinds, Code: "thyristor", Field: catalog.NameField}: {"en": "thyristor"},
+		},
 	}); err != nil {
 		t.Fatalf("расширение каталога: %v", err)
 	}

@@ -1,9 +1,12 @@
 // Package seed — стартовые сиды каталога (docs/plan/03-data-model.md §3–§11):
 // единицы, условия, группы параметров, именованные правила, системы
 // обозначений и применимость к классам, параметры и атрибуты пяти
-// классов с применимостью (parameter_kinds/attribute_kinds — D7).
+// классов с применимостью (parameter_kinds/attribute_kinds — D7), а также
+// названия определений и enum-значений по языкам (D15: названия каталога —
+// данные, строкой на язык; names_en.go, names_ru.go, сборщик names.go).
 // Применяются при EnsureCreated на пустую базу
-// (docs/plan/02-database.md §5); состав синхронизирован с реестрами internal/
+// (docs/plan/02-database.md §5); существующую базу названиям сида
+// обучает шаг миграции 19. Состав синхронизирован с реестрами internal/
 // domain и реестром правил internal/catalog пин-тестами (seed/seed_test.go).
 package seed
 
@@ -52,12 +55,13 @@ func Catalog() catalog.Input {
 		Attributes:  attributes(),
 		Rules:       rules,
 		KindRules:   kindRules(),
+		Names:       seedNames(),
 	}
 }
 
 // units — канонический справочник единиц (docs/plan/03-data-model.md §3).
 // Коды — латиница, locale-neutral (D9); названия и символы по локалям —
-// бандлы internal/i18n. Производные единицы отображения (мкФ, МОм, кГц) не
+// names_en.go и names_ru.go (D15). Производные единицы отображения (мкФ, МОм, кГц) не
 // хранятся — их форматирует слой вывода.
 func units() []catalog.UnitDef {
 	codes := []string{
@@ -78,9 +82,8 @@ func units() []catalog.UnitDef {
 
 // categories — стартовый словарь категорий (поле классификации category:
 // применение/характеристика прибора, ортогональная подклассу — функции
-// перехода). Коды — латиница (D9); названия — бандлы internal/i18n
-// (category.<код>), расширения каталога данными без записи в бандле
-// отображаются кодом.
+// перехода). Коды — латиница (D9); названия — names_en.go и names_ru.go
+// (D15), расширения каталога данными несут названия в секции catalog.
 func categories() []catalog.CategoryDef {
 	codes := []string{
 		"general_purpose", "power", "high_voltage", "switching", "pulse",
@@ -95,9 +98,9 @@ func categories() []catalog.CategoryDef {
 }
 
 // sourceTypes — стартовый словарь типов источников данных записи
-// (план 03 §13, D13). Коды — латиница (D9); названия — бандлы
-// internal/i18n (sourcetype.<код>), расширения каталога данными без
-// записи в бандле отображаются кодом.
+// (план 03 §13, D13). Коды — латиница (D9); названия — names_en.go и
+// names_ru.go (D15), расширения каталога данными несут названия
+// в секции catalog.
 func sourceTypes() []catalog.SourceTypeDef {
 	codes := []string{
 		"book", "handbook", "journal", "standard", "spec", "datasheet", "web",
@@ -1083,12 +1086,15 @@ func parameters() []catalog.ParameterDef {
 }
 
 // attributes — стартовый набор атрибутов (docs/plan/03-data-model.md §10).
-// Применимость без пометки — все классы (D7).
+// Применимость без пометки — все классы (D7). Типы ltext/ltext_list —
+// тексты для чтения, которые могут иметь переводы (D14): значение без
+// языка либо варианты по языкам; text/text_list — нотация и идентификаторы
+// (ТУ, заказные коды, варианты исполнения), перевод не предполагается.
 func attributes() []catalog.AttributeDef {
 	trDi := []domain.Kind{domain.KindTransistor, domain.KindDiode}
 	return []catalog.AttributeDef{
-		{Code: "description", Type: catalog.AttrText, SortOrder: 10, Active: true},
-		{Code: "structure", Type: catalog.AttrText,
+		{Code: "description", Type: catalog.AttrLText, SortOrder: 10, Active: true},
+		{Code: "structure", Type: catalog.AttrLText,
 			SortOrder: 20, Active: true, Kinds: trDi},
 		{Code: "polarized", Type: catalog.AttrBool,
 			SortOrder: 30, Active: true, Kinds: []domain.Kind{domain.KindCapacitor}},
@@ -1106,11 +1112,11 @@ func attributes() []catalog.AttributeDef {
 				"А", "Б", "В",
 				"linear", "logarithmic", "antilogarithmic",
 			}},
-		{Code: "technology", Type: catalog.AttrText, SortOrder: 50, Active: true},
-		{Code: "package", Type: catalog.AttrText, SortOrder: 60, Active: true},
-		{Code: "packageMaterial", Type: catalog.AttrText, SortOrder: 70, Active: true},
-		{Code: "colorMarking", Type: catalog.AttrText, SortOrder: 80, Active: true},
-		{Code: "pinout", Type: catalog.AttrText, SortOrder: 90, Active: true},
+		{Code: "technology", Type: catalog.AttrLText, SortOrder: 50, Active: true},
+		{Code: "package", Type: catalog.AttrLText, SortOrder: 60, Active: true},
+		{Code: "packageMaterial", Type: catalog.AttrLText, SortOrder: 70, Active: true},
+		{Code: "colorMarking", Type: catalog.AttrLText, SortOrder: 80, Active: true},
+		{Code: "pinout", Type: catalog.AttrLText, SortOrder: 90, Active: true},
 		{Code: "esdSensitive", Type: catalog.AttrBool,
 			SortOrder: 100, Active: true},
 		{Code: "militaryGrade", Type: catalog.AttrBool,
@@ -1118,7 +1124,7 @@ func attributes() []catalog.AttributeDef {
 		{Code: "radiationHardened", Type: catalog.AttrBool,
 			SortOrder: 120, Active: true},
 		{Code: "spec", Type: catalog.AttrTextList, SortOrder: 130, Active: true},
-		{Code: "notes", Type: catalog.AttrTextList, SortOrder: 140, Active: true},
+		{Code: "notes", Type: catalog.AttrLTextList, SortOrder: 140, Active: true},
 		{Code: "yearFrom", Type: catalog.AttrInt,
 			ValidationRule: catalog.RuleYearRange, SortOrder: 150, Active: true},
 		{Code: "yearTo", Type: catalog.AttrInt,

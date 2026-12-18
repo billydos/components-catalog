@@ -38,6 +38,7 @@ var ownFacadeNames = map[string]bool{
 	"Open":         true,
 	"AsError":      true,
 	"WithProgress": true,
+	"SeedSnapshot": true,
 }
 
 // internalPrefixes — пакеты, на которые фасаду разрешено ссылаться в

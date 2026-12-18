@@ -407,23 +407,29 @@ func (r *reader) classificationFields(rec *Record, v value) ([]domain.Field, boo
 
 // attrErrors — сообщения ошибок разбора секции attributes: уровня записи
 // (аргумент значений — код атрибута) и уровня исполнения (перед кодом —
-// позиция «где»).
+// позиция «где»). localized* — значения по языкам (объект «код языка →
+// текст», D14): bad — недопустимый элемент языка, empty — пустой объект.
 type attrErrors struct {
-	object  domain.MsgID
-	number  domain.MsgID
-	bad     domain.MsgID
-	element domain.MsgID
-	where   any // nil — секция записи (позиция не подставляется)
+	object         domain.MsgID
+	number         domain.MsgID
+	bad            domain.MsgID
+	element        domain.MsgID
+	localizedBad   domain.MsgID
+	localizedEmpty domain.MsgID
+	where          any // nil — секция записи (позиция не подставляется)
 }
 
 // attributes читает секцию attributes записи: объект «код атрибута →
-// значение» (массив строк — значение атрибута типа text_list).
+// значение» (массив строк — значение атрибута типа text_list; объект «код
+// языка → текст» — варианты локализуемого атрибута по языкам).
 func (r *reader) attributes(rec *Record, v value) ([]catalog.AttributeValue, bool) {
 	return r.attributeValues(rec, v, attrErrors{
-		object:  domain.MsgImportAttributesObject,
-		number:  domain.MsgImportAttrNumber,
-		bad:     domain.MsgImportAttrBadValue,
-		element: domain.MsgImportAttrElementString,
+		object:         domain.MsgImportAttributesObject,
+		number:         domain.MsgImportAttrNumber,
+		bad:            domain.MsgImportAttrBadValue,
+		element:        domain.MsgImportAttrElementString,
+		localizedBad:   domain.MsgImportAttrLocalizedBadValue,
+		localizedEmpty: domain.MsgImportAttrLocalizedEmpty,
 	})
 }
 
@@ -436,6 +442,13 @@ func (r *reader) attributeValues(rec *Record, v value, errs attrErrors) ([]catal
 			return
 		}
 		r.recFail(rec, id, errs.where, code)
+	}
+	failLang := func(id domain.MsgID, code, lang string) {
+		if errs.where == nil {
+			r.recFail(rec, id, code, lang)
+			return
+		}
+		r.recFail(rec, id, errs.where, code, lang)
 	}
 	if v.kind != kindObject {
 		if errs.where == nil {
@@ -454,20 +467,17 @@ func (r *reader) attributeValues(rec *Record, v value, errs attrErrors) ([]catal
 			s := strings.TrimSpace(m.value.str)
 			attrs = append(attrs, catalog.AttributeValue{Attribute: m.name, Text: &s})
 		case kindArray:
-			texts := make([]string, 0, len(m.value.items))
-			bad := false
-			for _, item := range m.value.items {
-				if item.kind != kindString {
-					fail(errs.element, m.name)
-					bad = true
-					break
-				}
-				texts = append(texts, strings.TrimSpace(item.str))
-			}
-			if bad {
+			texts, ok := r.textItems(m.value, func() { fail(errs.element, m.name) })
+			if !ok {
 				return nil, false
 			}
 			attrs = append(attrs, catalog.AttributeValue{Attribute: m.name, Texts: texts})
+		case kindObject:
+			av, ok := r.localizedValue(m, errs, fail, failLang)
+			if !ok {
+				return nil, false
+			}
+			attrs = append(attrs, av)
 		case kindNumber:
 			f, err := strconv.ParseFloat(m.value.num, 64)
 			if err != nil {
@@ -484,6 +494,54 @@ func (r *reader) attributeValues(rec *Record, v value, errs attrErrors) ([]catal
 		}
 	}
 	return attrs, true
+}
+
+// textItems читает элементы массива строк (значение text_list либо
+// ltext_list): не-строка — проблема element и отказ.
+func (r *reader) textItems(v value, element func()) ([]string, bool) {
+	texts := make([]string, 0, len(v.items))
+	for _, item := range v.items {
+		if item.kind != kindString {
+			element()
+			return nil, false
+		}
+		texts = append(texts, strings.TrimSpace(item.str))
+	}
+	return texts, true
+}
+
+// localizedValue читает значение атрибута по языкам (D14): объект «код
+// языка → строка» (ltext) либо «код языка → массив строк» (ltext_list).
+// Форму варианта по типу атрибута (текст либо список в каждом языке),
+// язык из реестра и непустоту проверяет движок; читатель — только форму
+// файла. Порядок языков значимостью не обладает; код языка не обрезается
+// (код с пробелами — неизвестный язык, отвергается движком).
+func (r *reader) localizedValue(m member, errs attrErrors,
+	fail func(id domain.MsgID, code string), failLang func(id domain.MsgID, code, lang string)) (catalog.AttributeValue, bool) {
+	av := catalog.AttributeValue{Attribute: m.name}
+	if len(m.value.members) == 0 {
+		fail(errs.localizedEmpty, m.name)
+		return catalog.AttributeValue{}, false
+	}
+	for _, lv := range m.value.members {
+		variant := catalog.LocalizedText{Lang: lv.name}
+		switch lv.value.kind {
+		case kindString:
+			s := strings.TrimSpace(lv.value.str)
+			variant.Text = &s
+		case kindArray:
+			texts, ok := r.textItems(lv.value, func() { fail(errs.element, m.name) })
+			if !ok {
+				return catalog.AttributeValue{}, false
+			}
+			variant.Texts = texts
+		default:
+			failLang(errs.localizedBad, m.name, variant.Lang)
+			return catalog.AttributeValue{}, false
+		}
+		av.Localized = append(av.Localized, variant)
+	}
+	return av, true
 }
 
 // parameterValue читает объект значения секции группы: {"parameter": код,
@@ -614,11 +672,13 @@ func (r *reader) variant(rec *Record, index int, v value) (service.VariantInput,
 				continue // null — у исполнения атрибутов нет
 			}
 			attrs, ok := r.attributeValues(rec, m.value, attrErrors{
-				object:  domain.MsgImportVariantAttributesObject,
-				number:  domain.MsgImportVariantAttrNumber,
-				bad:     domain.MsgImportVariantAttrBadValue,
-				element: domain.MsgImportVariantAttrElementString,
-				where:   where,
+				object:         domain.MsgImportVariantAttributesObject,
+				number:         domain.MsgImportVariantAttrNumber,
+				bad:            domain.MsgImportVariantAttrBadValue,
+				element:        domain.MsgImportVariantAttrElementString,
+				localizedBad:   domain.MsgImportVariantAttrLocalizedBadValue,
+				localizedEmpty: domain.MsgImportVariantAttrLocalizedEmpty,
+				where:          where,
 			})
 			if !ok {
 				return service.VariantInput{}, false

@@ -23,17 +23,19 @@ schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)
 
 ### 2.2. Каталог (определения — данные; языконезависимые коды — D9)
 
-Текстовые колонки (названия, описания, символы единиц) в каталожных таблицах отсутствуют (схема v2): отображаемые строки — бандлы `internal/i18n` (канонический язык en), в БД — только коды и структурные метаданные.
+При загрузке снимка `storage` сортирует коды и значения enum в Go побайтово в UTF-8. Это сохраняет одинаковый порядок в SQLite и PostgreSQL при любой локали базы. Группы идут по `sort_order`, при равенстве по коду. Наборы условий идут по `set_no`, внутри набора условия упорядочены по коду.
+
+Текстовые колонки (названия, описания, символы единиц) в таблицах определений отсутствуют (схема v2): там хранятся только коды и структурные метаданные. Названия всех кодов — данные строкой на язык в таблице `catalog_names` (схема v17, D14; D15). На свежей базе сидирование записывает названия кодов стартового каталога и словарей, связанных с кодом (986 строк: 414 групп названий каталога, 31 название enum-значения и 48 названий словарей — 493 группы, по строке на язык), на существующей названия появляются шагом миграции 19 и импортами секции `catalog`. Строки интерфейса остаются бандлами `internal/i18n` (канонический язык en); отображаемых названий бандлы не содержат.
 
 ```
 kinds(code TEXT PRIMARY KEY)
     -- сиды: transistor, diode, resistor, capacitor, relay; расширяемо (тиристоры и др.)
-    -- отображаемое название — i18n: kind.<код>
+    -- отображаемое название — данные: catalog_names (name; D15)
 
 designation_systems(code TEXT PRIMARY KEY)
     -- системы обозначений: сиды — gost, ost, pro, jedec, jis, other
     -- (03-data-model.md §1.2); расширение — вставкой строк
-    -- название и пояснение — i18n: system.<код> / system.<код>.description
+    -- название и пояснение — данные: catalog_names (name, description; D15)
 
 designation_system_kinds(system_code TEXT NOT NULL
                              REFERENCES designation_systems(code) ON DELETE CASCADE,
@@ -46,21 +48,21 @@ units(code TEXT PRIMARY KEY)
     -- A, Hz, dB, pct, W, mW, var, ohm, mA_per_V, pF, uH, ps, ns, us, ms, s, degC, degC_per_W,
     -- ppm_per_degC, pct_per_degC, g, mm, nm, mcd, deg, h, mN_m, yr
     -- (см. 03-data-model.md §3);
-    -- название и символ — i18n: unit.<код>.name / unit.<код>.symbol
+    -- название и символ — данные: catalog_names (name, symbol; D15)
 
 categories(code TEXT PRIMARY KEY)
     -- словарь категорий — значений классификационного поля category
     -- (секция fields формата наполнения; применение/характеристика прибора,
     -- ортогонально подклассу); словарь — данные каталога (расширяется секцией
-    -- catalog без правки кода); отображаемое название — i18n: category.<код>,
-    -- расширения без записи в бандле отображаются кодом (D9)
+    -- catalog без правки кода); отображаемое название — данные: catalog_names
+    -- (name); код без названия в базе отображается кодом (D15)
 
 source_types(code TEXT PRIMARY KEY)
     -- словарь типов источников данных записи (03-data-model.md §13, D13):
     -- сиды — book, handbook, journal, standard, spec, datasheet, web;
     -- словарь — данные каталога (расширяется секцией catalog без правки
-    -- кода); отображаемое название — i18n: sourcetype.<код>,
-    -- расширения без записи в бандле отображаются кодом (D9)
+    -- кода); отображаемое название — данные: catalog_names (name);
+    -- код без названия в базе отображается кодом (D15)
 
 conditions(code TEXT PRIMARY KEY,
            unit_code TEXT NULL REFERENCES units(code),
@@ -70,7 +72,7 @@ conditions(code TEXT PRIMARY KEY,
     -- unit_code NULL — безразмерное условие; allow_negative = 1 (temp) — значению
     -- условия разрешено быть неположительным, по умолчанию условия положительны;
     -- ключ условия в файле наполнения — код (отдельной колонки нет);
-    -- отображаемое название — i18n: condition.<код>
+    -- отображаемое название — данные: catalog_names (name; D15)
 
 parameter_groups(code TEXT PRIMARY KEY, section_name TEXT NOT NULL,
                  sort_order INTEGER NOT NULL)
@@ -79,7 +81,8 @@ parameter_groups(code TEXT PRIMARY KEY, section_name TEXT NOT NULL,
     --   limiting   / «ratings»
     --   dimensional/ «dimensions»
     -- section_name — ключ формата и REST (ASCII), не отображаемый текст;
-    -- отображаемое название группы — i18n: group.<код>; порядок — sort_order
+    -- отображаемое название группы — данные: catalog_names (name; D15);
+    -- порядок — sort_order
 
 parameters(code TEXT PRIMARY KEY,
            group_code TEXT NOT NULL REFERENCES parameter_groups(code),
@@ -98,8 +101,9 @@ parameters(code TEXT PRIMARY KEY,
     -- ранжируется как secondary (03 §5); порядок параметров внутри секции
     -- канонизации — (priority, sort_order); колонка последняя: позиция
     -- обязана совпадать с путём миграции ALTER TABLE ADD COLUMN (план 09 §9)
-    -- отображаемое название параметра — i18n: param.<код>;
-    -- отображаемое название градации — i18n: parampriority.<код>
+    -- отображаемое название параметра — данные: catalog_names (name; D15);
+     -- отображаемое название градации — данные: catalog_names (подраздел
+     -- priorities; названия словарей несёт только сид, D15)
 
 parameter_kinds(parameter_code TEXT NOT NULL REFERENCES parameters(code) ON DELETE CASCADE,
                 kind_code TEXT NOT NULL REFERENCES kinds(code) ON DELETE CASCADE,
@@ -140,11 +144,15 @@ parameter_condition_set_items(parameter_code TEXT NOT NULL, set_no INTEGER NOT N
 
 attributes(code TEXT PRIMARY KEY,
            group TEXT NULL,
-           value_type TEXT NOT NULL,                           -- text | text_list | bool | int | number | enum
+           value_type TEXT NOT NULL,                           -- text | text_list | ltext | ltext_list |
+                                                               -- bool | int | number | enum
            unit_code TEXT NULL REFERENCES units(code),
            validation_rule TEXT NULL REFERENCES validation_rules(code),
            sort_order INTEGER NOT NULL, is_active INTEGER NOT NULL DEFAULT 1)
-     -- отображаемое название атрибута — i18n: attr.<код>
+     -- text/text_list — нотация и идентификаторы (ТУ, заказные коды), перевод не
+     -- предполагается; ltext/ltext_list — локализуемый текст для чтения: значение без
+     -- объявленного языка либо варианты по языкам (03 §10, D14)
+     -- отображаемое название атрибута — данные: catalog_names (name; D15)
 
 attribute_kinds(attribute_code TEXT NOT NULL REFERENCES attributes(code) ON DELETE CASCADE,
                 kind_code TEXT NOT NULL REFERENCES kinds(code) ON DELETE CASCADE,
@@ -160,7 +168,7 @@ validation_rules(code TEXT PRIMARY KEY)
     -- именованные код-валидаторы (межполевые правила); реестр реализаций — в internal/catalog;
     -- привязка — данными (в parameters.validation_rule / attributes.validation_rule);
     -- unknown правило в данных — ошибка импорта каталога (громко, не молча);
-    -- строка — якорь FK привязок; описание правила — i18n: rule.<код>
+    -- строка — якорь FK привязок; описание правила — данные: catalog_names (name; D15)
 
 kind_validation_rules(kind_code TEXT NOT NULL REFERENCES kinds(code) ON DELETE CASCADE,
                       validation_rule TEXT NOT NULL
@@ -168,6 +176,31 @@ kind_validation_rules(kind_code TEXT NOT NULL REFERENCES kinds(code) ON DELETE C
                       PRIMARY KEY (kind_code, validation_rule))
     -- правила, проверяемые для записи класса в целом (например, матрица исполнений
     -- электролитических конденсаторов), когда привязка к отдельному параметру бессмысленна
+
+catalog_names(entity TEXT NOT NULL, code TEXT NOT NULL, value TEXT NOT NULL,
+              field TEXT NOT NULL, lang TEXT NOT NULL, text_value TEXT NOT NULL,
+              PRIMARY KEY (entity, code, value, field, lang))
+     -- хранимые названия кодов (схема v17, D14; с версии 19 — названия всех
+     -- кодов, D15): строка на язык.
+     -- entity — подраздел каталога: kinds, designation_systems, units,
+     -- categories, source_types, conditions, parameter_groups, parameters,
+     -- attributes, validation_rules; либо словарь, связанный с кодом:
+     -- materials, subclasses, adjustments, designation_fields, priorities
+     -- (коды — реестры домена и catalog.Priority; названия несёт только
+     -- сид, секция catalog файла наполнения этих подразделов не имеет);
+     -- code — код определения либо значение словаря; value — код
+     -- enum-значения ('' — само определение, только у parameters и
+     -- attributes); field — name | symbol (только units) | description
+     -- (только designation_systems);
+     -- lang — код языка из реестра domain.Languages(); text_value — название.
+     -- Названия всех кодов — данные (D15): на свежей базе таблица
+     -- содержит названия сида (определения, enum-значения и словари,
+     -- связанные с кодом), на существующей их вносит шаг миграции 19, а
+     -- названия кодов, введённых данными, — импорты секции catalog;
+     -- отображаемых названий в бандлах internal/i18n нет.
+     -- Ссылка на определение полиморфная (entity + code), FK нет: целостность
+     -- обеспечивает запись каталога — названия замещаются по объекту в одной
+     -- транзакции со строкой определения (§5.4)
 ```
 
 ### 2.3. Устройства и данные
@@ -216,20 +249,26 @@ device_designation_fields(device_id NOT NULL REFERENCES devices(id) ON DELETE CA
      -- (текст или число); заполнение — при создании записи парсером; сама система —
      -- колонка devices.system_code, не поле; текстовые значения — нормативные
      -- элементы обозначения (subclass, letters) либо коды словаря (material:
-     -- si, ge… — D9; отображаемые названия — бандлы internal/i18n); base —
+     -- si, ge… — D9; названия — данные: catalog_names, D15); base —
      -- производное (строгое вычисление из обозначения; для other — по явным
      -- series/dev_number), перезаписывается при Upsert вместе с полями
 
 device_attribute_values(device_id NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
                         attribute_code TEXT NOT NULL REFERENCES attributes(code),
+                        lang TEXT NOT NULL,
                         text_value TEXT NULL, num_value REAL NULL, bool_value INTEGER NULL,
                         sort_order INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY (device_id, attribute_code, sort_order),
+                        PRIMARY KEY (device_id, attribute_code, lang, sort_order),
                         CHECK (bool_value IS NULL OR bool_value IN (0, 1)))
      -- скалярные типы — одно значение на атрибут (замена целиком при
-     -- записи секции); атрибуты типа text_list (notes, spec) — список
-     -- строк: по строке на элемент, sort_order — порядок списка
-     -- (datasheetUrl упразднён в v13 — источники, §2.3)
+     -- записи секции); атрибуты типа text_list (spec) — список строк: по строке
+     -- на элемент, sort_order — порядок списка
+     -- (datasheetUrl упразднён в v13 — источники, §2.3);
+     -- lang — язык варианта локализуемого атрибута (ltext, ltext_list, схема v18 —
+     -- D14): lang = '' — значение без объявленного языка (простая форма файла
+     -- наполнения; скалярные типы и списки без языка — всегда ''), lang = код
+     -- языка реестра — вариант на язык; вариант на язык — своя строка (на элемент
+     -- списка), длины списков по языкам не связаны
 
 device_variants(id PK,
                 device_id NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -245,14 +284,16 @@ device_variants(id PK,
 
 device_variant_attribute_values(variant_id NOT NULL REFERENCES device_variants(id) ON DELETE CASCADE,
                                 attribute_code TEXT NOT NULL REFERENCES attributes(code),
+                                lang TEXT NOT NULL,
                                 text_value TEXT NULL, num_value REAL NULL, bool_value INTEGER NULL,
                                 sort_order INTEGER NOT NULL DEFAULT 0,
-                                PRIMARY KEY (variant_id, attribute_code, sort_order),
+                                PRIMARY KEY (variant_id, attribute_code, lang, sort_order),
                                 CHECK (bool_value IS NULL OR bool_value IN (0, 1)))
     -- атрибуты исполнений (03-data-model.md §7/§10 — атрибуты двухуровневые:
     -- запись и исполнение): конструктивные признаки, различающиеся по исполнениям
     -- (закон изменения сопротивления, вид конца вала, контактная группа паспорта реле);
-    -- форма строк — как у device_attribute_values (text_list — по строке на элемент);
+    -- форма строк — как у device_attribute_values (text_list — по строке на элемент,
+    -- lang — язык варианта локализуемого атрибута, схема v18);
     -- замена набора исполнений удаляет строки каскадом FK
 
 parameter_values(id PK,
@@ -383,7 +424,7 @@ change_events(id PK, revision INTEGER NOT NULL,              -- data_revision П
 | `devices (kind_code, designation)` UNIQUE | точный поиск, `find` |
 | `devices (system_code)` | фильтр/подсчёт по системе обозначений (в т.ч. совместно с `kind_code`) |
 | `device_designation_fields (field, text_value)`, `(field, num_value)` | фильтры списка: материал, подкласс, серия, группа, номер… |
-| `device_attribute_values (attribute_code, text_value)`, `(attribute_code, num_value)` | фильтры по атрибутам |
+| `device_attribute_values (attribute_code, text_value)`, `(attribute_code, num_value)` | фильтры по атрибутам; текстовый фильтр — равенство строки значения, вариант на язык — своя строка, поэтому фильтр совпадает с текстом любого языка (D14) |
 | `device_variant_attribute_values (attribute_code, text_value)`, `(attribute_code, num_value)` | фильтры по атрибутам исполнений (семантика одного исполнения) |
 | `parameter_values (parameter_code, value_min)`, `(parameter_code, value_max)` | фильтры-диапазоны по параметрам (например, hfe ≥ 50) |
 | `parameter_values (parameter_code, value_exact)` | фильтры-равенства по точным значениям (например, `Vnom = 25`) |
@@ -424,9 +465,14 @@ change_events(id PK, revision INTEGER NOT NULL,              -- data_revision П
 Механизм миграций — только вперёд от базовой версии `SchemaBaseline` (`internal/storage`): шаги реестра поднимают существующую базу до версии модуля, одна транзакция на шаг; свежая база создаётся целиком `EnsureCreated`; базы старее baseline пересоздаются импортом, новее модуля — отказ. Полный регламент — `09-schema-migrations.md`.
 
 1. `EnsureCreated` выполняет полный DDL (`CREATE … IF NOT EXISTS`) и записывает `schema_version = N` (N — константа модуля, инкрементируется при любом изменении DDL либо изменении состава хранимых данных записи) и `catalog_revision = 1`, `data_revision = 1`; вставка меты — `INSERT … SELECT … WHERE NOT EXISTS` с атомарным подавлением конфликта уникальности (`ON CONFLICT DO NOTHING`) — конкурентное создание той же меты ошибки не даёт.
-2. Если база уже существует: читается `schema_version`; несовпадение — `*domain.Error{Code: schema_version_mismatch}` с текстом «версия схемы базы (N) не совпадает с версией модуля (M); если база старее — выполните migrate, если новее — обновите модуль»; продолжение работы запрещено — тихая порча данных исключена, подъём прежней версии — только явный `migrate` (план 09). Версия ниже минимально поддерживаемой — код `schema_version_unsupported` с текстом «версия схемы базы (N) ниже минимально поддерживаемой (B); пересоздайте базу: удалите файл/базу и выполните import актуальным модулем». `EnsureCreated` сверяет версию **до** выполнения DDL: база прежней версии получает отказ без изменений — частичное применение новой схемы до отказа исключено. Отсутствие таблицы `schema_meta` (не инициализированная база, файл другой программы, повреждённая база) — отдельный код `database_not_initialized` с текстом «база данных не инициализирована или не является базой модуля; выполните init (CLI) или EnsureCreated». Текущая версия — **16**: колонка `priority` таблицы `parameters` — градация значимости параметра (`primary`/`secondary`/`tertiary`, NULL — не задана, ранжируется как `secondary`; 03 §5), канонический порядок параметров внутри секции — композитный `(priority, sort_order)`; первый шаг реестра миграций (`ALTER TABLE … ADD COLUMN` + `BumpCatalogRevision`, план 09). Базовая — `SchemaBaseline = 15`: инвариант D11 на уровне БД — колонка `kind_code` и `UNIQUE (kind_code, designation)` таблицы `device_synonyms` (синоним уникален в пределах класса независимо от пути записи), сериализация заявок обозначений — метод диалекта `LockDesignations` (§4); 15 — первая версия с механизмом миграций (реестр шагов ведёт историю от неё, инкремент версии выше базовой сопровождается шагом — план 09). Версия 14 — составные покрывающие индексы `parameter_values (device_id, parameter_code, value_min, value_max, value_exact)` и `(variant_id, parameter_code, value_min, value_max, value_exact)` — адресный seek вариантной семантики параметрических фильтров (R8) по колонкам корреляции без выборки строки таблицы (§3) — и обслуживание статистики планировщика после массовой записи импорта (`MaintainStats` диалекта, §4). Версия 13 — источники данных записи (D13, 03-data-model.md §13) — словарь `source_types`, реестр `sources` с лицами (`source_persons`) и ссылками (`source_urls`), ссылки записей `device_sources`; атрибут `datasheetUrl` упразднён — указатели на документацию несут `urls` источников. Версия 12 — таблица `device_variant_attribute_values` — атрибуты исполнений записей (двухуровневые атрибуты, 03-data-model.md §7/§10). Версия 11 — колонка `sort_order` и составной PK `(device_id, attribute_code, sort_order)` таблицы `device_attribute_values` — атрибуты типа `text_list` (списки строк: `notes`, `spec`) хранятся построчно. Версия 10 — таблица `device_synonyms` — исторические названия записей (синонимы — 03-data-model.md §9). Версия 9 — таблица `change_events` — поток изменений записей (change feed; события пишет та же транзакция, что инкрементирует `data_revision`). Версия 8 — производное поле `base` в `device_designation_fields` (03-data-model.md §2.6); базы версий ниже 15 (базовой) пересоздаются импортом.
-3. **Сиды каталога** (`seed/`, формат — та же секция `catalog` файла наполнения: только коды и структурные поля, D9): единицы (латинские коды), условия, группы, именованные правила, системы обозначений и применимость к классам, стартовые каталоги параметров/атрибутов пяти классов (`03-data-model.md`). Применяются при `EnsureCreated` на пустую базу; содержимое каталога — данные, поэтому его эволюция не требует изменения `schema_version` (новый параметр — строка). Отображаемые названия сидов — бандлы `internal/i18n`; полнота бандлов для всех кодов сидов закреплена пин-тестами (`seed/seed_test.go`).
-4. Каталог может расширяться файлом наполнения (секция `catalog`) или экспортироваться целиком (`catalog export`); импорт каталога — **upsert по коду**: вставка новой строки либо обновление полей существующей (enum-значения, наборы условий и применимость `parameter_kinds`/`attribute_kinds` замещаются целиком; незаданные — нулевой `sort_order` и пустая градация `priority`, как их опускает экспорт, — у существующей строки сохраняются из действующей строки); удаление строк каталога файлом не поддерживается — только деактивация (`is_active = 0`); round-trip идемпотентен (экспорт включает все строки, включая сиды; ключей имён/описаний формат не несёт — D9); повторный импорт идентичного каталога — без изменений: гипотетический снимок применения сравнивается с текущим (порядок строк и подсписков — по множествам: чтение БД упорядочивает канонически, хранение порядок входа не фиксирует), ничего не пишется и `catalog_revision` не инкрементируется (как `Skipped` у записей и определений источников — отчёт импорта отличает «расширен» от «без изменений»); валидация метасхемы при импорте (единицы/условия/enum существуют, наборы условий корректны, правила известны, градация значимости — из реестра).
+2. Если база уже существует: читается `schema_version`; несовпадение — `*domain.Error{Code: schema_version_mismatch}` с текстом «версия схемы базы (N) не совпадает с версией модуля (M); если база старее — выполните migrate, если новее — обновите модуль»; продолжение работы запрещено — тихая порча данных исключена, подъём прежней версии — только явный `migrate` (план 09). Версия ниже минимально поддерживаемой — код `schema_version_unsupported` с текстом «версия схемы базы (N) ниже минимально поддерживаемой (B); пересоздайте базу: удалите файл/базу и выполните import актуальным модулем». `EnsureCreated` сверяет версию **до** выполнения DDL: база прежней версии получает отказ без изменений — частичное применение новой схемы до отказа исключено. Отсутствие таблицы `schema_meta` (не инициализированная база, файл другой программы, повреждённая база) — отдельный код `database_not_initialized` с текстом «база данных не инициализирована или не является базой модуля; выполните init (CLI) или EnsureCreated». Текущая версия — **19**: названия стартового каталога и словарей, связанных с кодом, и типы локализуемых атрибутов — в данные (D15). DDL не меняется: шаг реестра миграций вставляет существующей базе отсутствующие группы названий сида — для кодов каталога этой базы и по кодам реестров словарей — и переводит оставшиеся `text`/`text_list` локализуемые атрибуты сида в `ltext`/`ltext_list` той же списочности, `BumpCatalogRevision` (план 09). Версия 18 — язык в ключе строк значений атрибутов (D14) — колонка `lang` и составной PK `(device_id, attribute_code, lang, sort_order)` таблиц `device_attribute_values` и `device_variant_attribute_values`; локализуемые атрибуты (`ltext`, `ltext_list`) хранят вариант на язык строкой, `lang = ''` — значение без объявленного языка; шаг реестра миграций пересоздаёт таблицы, существующие строки переносятся с `lang = ''` (значения и карточки не меняются), `BumpDataRevision` (план 09). Версия 17 — таблица `catalog_names`: названия каталога строкой на язык; шаг аддитивный, без обработки данных (названия всей базы приносит шаг 19), `BumpCatalogRevision`. Версия 16 — колонка `priority` таблицы `parameters` — градация значимости параметра (`primary`/`secondary`/`tertiary`, NULL — не задана, ранжируется как `secondary`; 03 §5), канонический порядок параметров внутри секции — композитный `(priority, sort_order)`; первый шаг реестра миграций (`ALTER TABLE … ADD COLUMN` + `BumpCatalogRevision`, план 09). Базовая — `SchemaBaseline = 15`: инвариант D11 на уровне БД — колонка `kind_code` и `UNIQUE (kind_code, designation)` таблицы `device_synonyms` (синоним уникален в пределах класса независимо от пути записи), сериализация заявок обозначений — метод диалекта `LockDesignations` (§4); 15 — первая версия с механизмом миграций (реестр шагов ведёт историю от неё, инкремент версии выше базовой сопровождается шагом — план 09). Версия 14 — составные покрывающие индексы `parameter_values (device_id, parameter_code, value_min, value_max, value_exact)` и `(variant_id, parameter_code, value_min, value_max, value_exact)` — адресный seek вариантной семантики параметрических фильтров (R8) по колонкам корреляции без выборки строки таблицы (§3) — и обслуживание статистики планировщика после массовой записи импорта (`MaintainStats` диалекта, §4). Версия 13 — источники данных записи (D13, 03-data-model.md §13) — словарь `source_types`, реестр `sources` с лицами (`source_persons`) и ссылками (`source_urls`), ссылки записей `device_sources`; атрибут `datasheetUrl` упразднён — указатели на документацию несут `urls` источников. Версия 12 — таблица `device_variant_attribute_values` — атрибуты исполнений записей (двухуровневые атрибуты, 03-data-model.md §7/§10). Версия 11 — колонка `sort_order` и составной PK `(device_id, attribute_code, sort_order)` таблицы `device_attribute_values` — атрибуты типа `text_list` (списки строк: `notes`, `spec`) хранятся построчно. Версия 10 — таблица `device_synonyms` — исторические названия записей (синонимы — 03-data-model.md §9). Версия 9 — таблица `change_events` — поток изменений записей (change feed; события пишет та же транзакция, что инкрементирует `data_revision`). Версия 8 — производное поле `base` в `device_designation_fields` (03-data-model.md §2.6); базы версий ниже 15 (базовой) пересоздаются импортом.
+3. **Сиды каталога** (`seed/`, форма — та же секция `catalog` файла наполнения: коды, структурные поля и названия — D9, D14, D15): единицы (латинские коды), условия, группы, именованные правила, системы обозначений и применимость к классам, стартовые каталоги параметров/атрибутов пяти классов (`03-data-model.md`) и названия стартового каталога и словарей, связанных с кодом, на языках реестра (`seed/names_en.go`, `seed/names_ru.go`). Применяются при `EnsureCreated` на пустую базу — названия записываются строкой на язык в `catalog_names` (на свежей базе — 986 строк: 493 группы × 2 языка); содержимое каталога — данные, поэтому его эволюция не требует изменения `schema_version` (новый параметр — строка). Полнота названий закреплена пин-тестами `seed/seed_test.go` и `seed/names_internal_test.go`: `TestSeedNames` требует, чтобы каждый именуемый код сида и каждый код словарей, связанных с кодом, имел название на каждом языке реестра (единицы — ещё символ, системы обозначений — пояснение, enum-значения атрибутов — названия), `TestSeedNamesMirror` — чтобы наборы ключей en и ru совпадали по каждой группе. Бандлы `internal/i18n` отображаемых названий не содержат — только строки интерфейса. Сидирование идёт внутренним путём, правило импорта `name.en` не применяется.
+4. Каталог может расширяться файлом наполнения (секция `catalog`) или экспортироваться целиком (`catalog export`); импорт каталога — **upsert по коду**: вставка новой строки либо обновление полей существующей (enum-значения, наборы условий и применимость `parameter_kinds`/`attribute_kinds` замещаются целиком; незаданные — нулевой `sort_order` и пустая градация `priority`, как их опускает экспорт, — у существующей строки сохраняются из действующей строки); удаление строк каталога файлом не поддерживается — только деактивация (`is_active = 0`); round-trip идемпотентен (экспорт включает все строки, включая сиды, и ключи всех групп названий, в том числе пустых, D15; названия словарей, связанных с кодом, экспорт не пишет — их несёт только сид); повторный импорт идентичного каталога — без изменений: гипотетический снимок применения сравнивается с текущим (порядок строк и подсписков — по множествам: чтение БД упорядочивает канонически, хранение порядок входа не фиксирует), ничего не пишется и `catalog_revision` не инкрементируется (как `Skipped` у записей и определений источников — отчёт импорта отличает «расширен» от «без изменений»); валидация метасхемы при импорте (единицы/условия/enum существуют, наборы условий корректны, правила известны, градация значимости — из реестра). Пропуск ключа группы или `null` сохраняет переводы. Заданный объект заменяет их целиком. Пустой объект очищает `symbol`, `description` или название отдельного enum-значения. Экспорт передаёт такие группы как `{}`, чтобы при переносе удалить прежние переводы в целевой базе. Импорт требует `name.en` при создании определения (`meta_name_en_required`) и при замене его названия (`meta_name_en_missing`). Полный экспорт свежей базы содержит названия всех определений, включая коды сида (D15). Импорт допускает только две смены типа атрибута, `text` → `ltext` и `text_list` → `ltext_list`.
+   До записи определений импорт условно увеличивает `catalog_revision`
+   в транзакции записи. Условие требует совпадения ревизии со снимком,
+   по которому прошли слияние и проверка. При конфликте импорт откатывает
+   транзакцию и повторяет слияние исходного входа с актуальным снимком.
+   Так независимые правки `name` и `symbol` одной единицы сохраняются.
 5. Изменение `catalog_revision`/`data_revision` — атомарным инкрементом (`UPDATE … SET value = value + 1`) по одному разу в каждой транзакции, меняющей каталог/устройства (корректно при конкурентных записях; upsert с исходом `Skipped` ничего не меняет и не инкрементирует); REST отдаёт их в `ETag`. Транзакция, инкрементирующая `data_revision`, записывает и событие в `change_events` (change feed, §2.3): upsert с исходом `Added` — `created`, `UpdatedExisting` — `updated`, удаление — `deleted` (компенсационные удаления импортёра идут штатным `Delete` — событие возникает само); ревизия события — значение счётчика после инкремента, прочитанное в той же транзакции. Снимок каталога (`LoadSnapshot`) читается одной транзакцией чтения вместе с `catalog_revision` — кэш не получает пару «определения из одного состояния, ревизия из другого»: ревизия быстрой проверки используется только для решения о перезагрузке, а кэш хранит ревизию из того же чтения, что и снимок.
 
 ## 6. Жизненный цикл записи

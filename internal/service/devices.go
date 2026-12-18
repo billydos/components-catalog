@@ -649,13 +649,15 @@ func safeVariants(in *DeviceInput) []VariantInput {
 }
 
 // attrsToRows — значения атрибутов в строки хранилища (записи либо
-// исполнения): text_list — по строке на элемент, скалярные — одна строка.
+// исполнения): text_list — по строке на элемент, скалярные — одна строка,
+// варианты по языкам — по строке на элемент варианта.
 func attrsToRows(attrs []catalog.AttributeValue) []storage.AttrRow {
 	rows := make([]storage.AttrRow, 0, len(attrs))
 	for _, a := range attrs {
 		rows = append(rows, storage.AttrRow{
 			Attribute: a.Attribute, Text: a.Text, Texts: a.Texts,
-			Num: a.Num, Bool: a.Bool,
+			Localized: localizedRows(a.Localized),
+			Num:       a.Num, Bool: a.Bool,
 		})
 	}
 	return rows

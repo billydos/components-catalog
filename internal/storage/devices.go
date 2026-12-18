@@ -57,14 +57,27 @@ type VariantRow struct {
 // AttrRow — значение атрибута записи: скалярные типы — ровно одно из
 // Text/Num/Bool (первая строка группы кода), тексты всех строк группы —
 // в Texts в порядке sort_order (тип text_list: список заметок; скаляр —
-// ноль либо один элемент). Какой поле читать — решает потребитель по типу
-// атрибута каталога; хранилище группировку строк не семантизирует.
+// ноль либо один элемент). Localized — варианты локализуемого атрибута по
+// языкам (D14: строки с непустым lang), в порядке языков чтения; Text/Texts
+// при этом не заданы, кроме смешанной группы (строки без языка идут
+// первыми). Какой поле читать — решает потребитель по типу атрибута
+// каталога; хранилище группировку строк не семантизирует.
 type AttrRow struct {
 	Attribute string
 	Text      *string
 	Texts     []string
+	Localized []LocalizedRow
 	Num       *float64
 	Bool      *bool
+}
+
+// LocalizedRow — вариант текста значения атрибута на одном языке
+// (непустой lang): Text — первый элемент, Texts — элементы по порядку
+// sort_order (ltext — один, ltext_list — список).
+type LocalizedRow struct {
+	Lang  string
+	Text  *string
+	Texts []string
 }
 
 // AnalogRow — исходящая ссылка-аналог: цель с обозначением и системой
@@ -282,23 +295,23 @@ func loadVariantAttributesByIDs(ctx context.Context, q queryer, ids []int64, cod
 			where += ` AND attribute_code IN ` + inTextList("code", codes, args)
 		}
 		rows, err := queryContext(ctx, q, `
-SELECT variant_id, attribute_code, text_value, num_value, bool_value
+SELECT variant_id, attribute_code, lang, text_value, num_value, bool_value
 FROM device_variant_attribute_values
-`+where+` ORDER BY variant_id, attribute_code, sort_order`, args)
+`+where+` ORDER BY variant_id, attribute_code, lang, sort_order`, args)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var id int64
-			var code string
+			var code, lang string
 			var text sql.NullString
 			var num sql.NullFloat64
 			var b sql.NullInt64
-			if err := rows.Scan(&id, &code, &text, &num, &b); err != nil {
+			if err := rows.Scan(&id, &code, &lang, &text, &num, &b); err != nil {
 				return err
 			}
-			out[id] = appendAttrRow(out[id], code, text, num, b)
+			out[id] = appendAttrRow(out[id], code, lang, text, num, b)
 		}
 		return rows.Err()
 	})
@@ -307,8 +320,8 @@ FROM device_variant_attribute_values
 
 func loadAttributes(ctx context.Context, q queryer, deviceID int64) ([]AttrRow, error) {
 	rows, err := queryContext(ctx, q, `
-SELECT attribute_code, text_value, num_value, bool_value FROM device_attribute_values
-WHERE device_id = @id ORDER BY attribute_code, sort_order`,
+SELECT attribute_code, lang, text_value, num_value, bool_value FROM device_attribute_values
+WHERE device_id = @id ORDER BY attribute_code, lang, sort_order`,
 		map[string]any{"id": deviceID})
 	if err != nil {
 		return nil, err
@@ -316,46 +329,67 @@ WHERE device_id = @id ORDER BY attribute_code, sort_order`,
 	defer rows.Close()
 	var out []AttrRow
 	for rows.Next() {
-		var r AttrRow
+		var code, lang string
 		var text sql.NullString
 		var num sql.NullFloat64
 		var b sql.NullInt64
-		if err := rows.Scan(&r.Attribute, &text, &num, &b); err != nil {
+		if err := rows.Scan(&code, &lang, &text, &num, &b); err != nil {
 			return nil, err
 		}
-		out = appendAttrRow(out, r.Attribute, text, num, b)
+		out = appendAttrRow(out, code, lang, text, num, b)
 	}
 	return out, rows.Err()
 }
 
-// appendAttrRow добавляет строку device_attribute_values в накопитель
+// appendAttrRow добавляет строку таблицы значений атрибутов в накопитель
 // сгруппированных по коду значений: строки одного кода сливаются в один
-// AttrRow (тексты — в Texts по порядку), скалярные поля — из первой
-// строки группы. Строки обязаны приходить упорядоченными по коду
-// (и sort_order внутри).
-func appendAttrRow(out []AttrRow, code string, text sql.NullString, num sql.NullFloat64, b sql.NullInt64) []AttrRow {
-	if n := len(out); n > 0 && out[n-1].Attribute == code {
-		if text.Valid {
-			out[n-1].Texts = append(out[n-1].Texts, text.String)
+// AttrRow, скалярные поля — из первой строки группы. Строки без языка
+// сливаются в Text/Texts по порядку sort_order; строки с языком — в
+// Localized по языку (вариант на язык). Строки обязаны приходить
+// упорядоченными по коду, языку и sort_order внутри.
+func appendAttrRow(out []AttrRow, code, lang string, text sql.NullString, num sql.NullFloat64, b sql.NullInt64) []AttrRow {
+	n := len(out)
+	if n == 0 || out[n-1].Attribute != code {
+		// Первая строка группы кода: без языка — открывает Text/Texts и
+		// несёт скаляры; с языком — только группу (Text/Texts не заданы).
+		out = append(out, AttrRow{Attribute: code})
+		n++
+		if lang == "" {
+			r := &out[n-1]
+			if text.Valid {
+				s := text.String
+				r.Text = &s
+			}
+			if num.Valid {
+				f := num.Float64
+				r.Num = &f
+			}
+			if b.Valid {
+				v := b.Int64 != 0
+				r.Bool = &v
+			}
 		}
+	}
+	if !text.Valid {
 		return out
 	}
-	var r AttrRow
-	r.Attribute = code
-	if text.Valid {
-		s := text.String
-		r.Text = &s
-		r.Texts = []string{s}
+	r := &out[n-1]
+	if lang == "" {
+		r.Texts = append(r.Texts, text.String)
+		return out
 	}
-	if num.Valid {
-		f := num.Float64
-		r.Num = &f
+	k := len(r.Localized) - 1
+	if k < 0 || r.Localized[k].Lang != lang {
+		r.Localized = append(r.Localized, LocalizedRow{Lang: lang})
+		k++
 	}
-	if b.Valid {
-		v := b.Int64 != 0
-		r.Bool = &v
+	v := &r.Localized[k]
+	s := text.String
+	if v.Text == nil {
+		v.Text = &s
 	}
-	return append(out, r)
+	v.Texts = append(v.Texts, s)
+	return out
 }
 
 // loadValues — все значения параметров устройства (тип в целом и исполнения)
@@ -676,23 +710,23 @@ func loadAttributesByIDs(ctx context.Context, q queryer, ids []int64, codes []st
 			where += ` AND attribute_code IN ` + inTextList("code", codes, args)
 		}
 		rows, err := queryContext(ctx, q, `
-SELECT device_id, attribute_code, text_value, num_value, bool_value
+SELECT device_id, attribute_code, lang, text_value, num_value, bool_value
 FROM device_attribute_values
-`+where+` ORDER BY device_id, attribute_code, sort_order`, args)
+`+where+` ORDER BY device_id, attribute_code, lang, sort_order`, args)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var id int64
-			var code string
+			var code, lang string
 			var text sql.NullString
 			var num sql.NullFloat64
 			var b sql.NullInt64
-			if err := rows.Scan(&id, &code, &text, &num, &b); err != nil {
+			if err := rows.Scan(&id, &code, &lang, &text, &num, &b); err != nil {
 				return err
 			}
-			out[id] = appendAttrRow(out[id], code, text, num, b)
+			out[id] = appendAttrRow(out[id], code, lang, text, num, b)
 		}
 		return rows.Err()
 	})
@@ -1143,14 +1177,12 @@ func (t *Tx) DeleteDesignationFields(ctx context.Context, deviceID int64, names 
 }
 
 // ReplaceAttributes заменяет значения атрибутов целиком (секция attributes);
-// подавление конфликтов уникальности — по строке (составной PK со
+// подавление конфликтов уникальности — по строке (составной PK с lang и
 // sort_order): значения, вставленные параллельным писателем в той же записи
 // и не видные DELETE этого вызова, сохраняются; для text_list подавление
 // также построчно — списки двух невидимых друг другу писателей могут
 // перемешаться (сервис перечитывает слитое состояние в своей транзакции
-// записи и этим сценарием не владеет). Texts — список строк типа text_list:
-// по строке на элемент, sort_order — порядок списка (пустой список — строк
-// нет); скалярные типы — одна строка с sort_order 0.
+// записи и этим сценарием не владеет). Форма строк — insertAttrRows.
 func (t *Tx) ReplaceAttributes(ctx context.Context, deviceID int64, rows []AttrRow) error {
 	if _, err := t.exec(ctx,
 		`DELETE FROM device_attribute_values WHERE device_id = @id`,
@@ -1158,31 +1190,7 @@ func (t *Tx) ReplaceAttributes(ctx context.Context, deviceID int64, rows []AttrR
 		return err
 	}
 	for _, r := range rows {
-		if r.Texts != nil {
-			for i, s := range r.Texts {
-				if _, err := t.InsertIfAbsent(ctx, `
-INSERT INTO device_attribute_values(device_id, attribute_code, text_value, sort_order)
-VALUES (@id, @code, @text, @pos)`,
-					map[string]any{"id": deviceID, "code": r.Attribute, "text": s, "pos": i}); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		var text, num, b any
-		if r.Text != nil {
-			text = *r.Text
-		}
-		if r.Num != nil {
-			num = *r.Num
-		}
-		if r.Bool != nil {
-			b = boolInt(*r.Bool)
-		}
-		if _, err := t.InsertIfAbsent(ctx, `
-INSERT INTO device_attribute_values(device_id, attribute_code, text_value, num_value, bool_value)
-VALUES (@id, @code, @text, @num, @bool)`,
-			map[string]any{"id": deviceID, "code": r.Attribute, "text": text, "num": num, "bool": b}); err != nil {
+		if err := t.insertAttrRows(ctx, attrTableRecord, deviceID, r); err != nil {
 			return err
 		}
 	}
@@ -1195,35 +1203,87 @@ VALUES (@id, @code, @text, @num, @bool)`,
 // построчное подавление конфликтов уникальности — как у ReplaceAttributes.
 func (t *Tx) InsertVariantAttributes(ctx context.Context, variantID int64, rows []AttrRow) error {
 	for _, r := range rows {
-		if r.Texts != nil {
-			for i, s := range r.Texts {
-				if _, err := t.InsertIfAbsent(ctx, `
-INSERT INTO device_variant_attribute_values(variant_id, attribute_code, text_value, sort_order)
-VALUES (@id, @code, @text, @pos)`,
-					map[string]any{"id": variantID, "code": r.Attribute, "text": s, "pos": i}); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		var text, num, b any
-		if r.Text != nil {
-			text = *r.Text
-		}
-		if r.Num != nil {
-			num = *r.Num
-		}
-		if r.Bool != nil {
-			b = boolInt(*r.Bool)
-		}
-		if _, err := t.InsertIfAbsent(ctx, `
-INSERT INTO device_variant_attribute_values(variant_id, attribute_code, text_value, num_value, bool_value)
-VALUES (@id, @code, @text, @num, @bool)`,
-			map[string]any{"id": variantID, "code": r.Attribute, "text": text, "num": num, "bool": b}); err != nil {
+		if err := t.insertAttrRows(ctx, attrTableVariant, variantID, r); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// attrTable — операторы вставки строк значений атрибутов одного владельца
+// (запись либо исполнение): тексты и варианты по языкам — по строке на
+// элемент, скаляры — одна строка.
+type attrTable struct {
+	text, scalar string
+}
+
+var (
+	attrTableRecord = attrTable{
+		text: `
+INSERT INTO device_attribute_values(device_id, attribute_code, lang, text_value, sort_order)
+VALUES (@id, @code, @lang, @text, @pos)`,
+		scalar: `
+INSERT INTO device_attribute_values(device_id, attribute_code, lang, text_value, num_value, bool_value)
+VALUES (@id, @code, @lang, @text, @num, @bool)`,
+	}
+	attrTableVariant = attrTable{
+		text: `
+INSERT INTO device_variant_attribute_values(variant_id, attribute_code, lang, text_value, sort_order)
+VALUES (@id, @code, @lang, @text, @pos)`,
+		scalar: `
+INSERT INTO device_variant_attribute_values(variant_id, attribute_code, lang, text_value, num_value, bool_value)
+VALUES (@id, @code, @lang, @text, @num, @bool)`,
+	}
+)
+
+// insertAttrRows вставляет значение атрибута одного владельца: Texts —
+// список строк без языка (по строке на элемент, sort_order — порядок
+// списка; пустой список — строк нет); Localized — варианты по языкам
+// (ltext — один элемент, ltext_list — список; длины списков по языкам не
+// связаны); скалярные типы — одна строка с sort_order 0 и пустым lang.
+func (t *Tx) insertAttrRows(ctx context.Context, table attrTable, ownerID int64, r AttrRow) error {
+	insertText := func(lang string, text string, pos int) error {
+		_, err := t.InsertIfAbsent(ctx, table.text, map[string]any{
+			"id": ownerID, "code": r.Attribute, "lang": lang, "text": text, "pos": pos,
+		})
+		return err
+	}
+	switch {
+	case r.Localized != nil:
+		for _, v := range r.Localized {
+			texts := v.Texts
+			if texts == nil && v.Text != nil {
+				texts = []string{*v.Text}
+			}
+			for i, s := range texts {
+				if err := insertText(v.Lang, s, i); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	case r.Texts != nil:
+		for i, s := range r.Texts {
+			if err := insertText("", s, i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var text, num, b any
+	if r.Text != nil {
+		text = *r.Text
+	}
+	if r.Num != nil {
+		num = *r.Num
+	}
+	if r.Bool != nil {
+		b = boolInt(*r.Bool)
+	}
+	_, err := t.InsertIfAbsent(ctx, table.scalar, map[string]any{
+		"id": ownerID, "code": r.Attribute, "lang": "", "text": text, "num": num, "bool": b,
+	})
+	return err
 }
 
 // DeleteTypeGroupValues удаляет данные типа в целом (variant_id NULL)

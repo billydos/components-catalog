@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/billydos/components-catalog/internal/catalog"
@@ -96,7 +95,8 @@ func runMigrate(ctx context.Context, opts *options, pos []string, stdout, stderr
 }
 
 // runParse — разбор обозначений с автодетектом класса и системы;
-// без --db/--dsn работает над реестрами домена, с базой — над каталогом.
+// без --db/--dsn работает над реестрами домена (названия — снимок сида
+// в памяти), с базой — над каталогом базы.
 func runParse(ctx context.Context, opts *options, pos []string, stdout, stderr io.Writer) int {
 	exit := 0
 	if opts.hasDB() {
@@ -105,6 +105,11 @@ func runParse(ctx context.Context, opts *options, pos []string, stdout, stderr i
 			return fail(stderr, opts.langOf(), err)
 		}
 		defer app.Close() //nolint:errcheck
+		snap, err := app.Snapshot(ctx)
+		if err != nil {
+			return fail(stderr, opts.langOf(), err)
+		}
+		nm := newNames(snap, opts.langOf())
 		for _, arg := range pos {
 			p, err := app.Services().Designations.ParseForSystem(ctx, arg, domain.System(opts.system), opts.kindFlagOf())
 			if err != nil {
@@ -112,10 +117,15 @@ func runParse(ctx context.Context, opts *options, pos []string, stdout, stderr i
 				exit = 1
 				continue
 			}
-			printParsed(stdout, opts.langOf(), p)
+			printParsed(stdout, nm, p)
 		}
 		return exit
 	}
+	snap, err := service.SeedSnapshot()
+	if err != nil {
+		return fail(stderr, opts.langOf(), err)
+	}
+	nm := newNames(snap, opts.langOf())
 	for _, arg := range pos {
 		p, err := domain.ParseDesignationForSystem(arg, domain.System(opts.system), opts.kindFlagOf())
 		if err != nil {
@@ -123,7 +133,7 @@ func runParse(ctx context.Context, opts *options, pos []string, stdout, stderr i
 			exit = 1
 			continue
 		}
-		printParsed(stdout, opts.langOf(), p)
+		printParsed(stdout, nm, p)
 	}
 	return exit
 }
@@ -258,19 +268,20 @@ func runCatalogList(ctx context.Context, opts *options, stdout, stderr io.Writer
 		return fail(stderr, opts.langOf(), err)
 	}
 	lang := opts.langOf()
-	fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliHKinds)))
+	nm := newNames(snap, lang)
+	fmt.Fprintln(stdout, nm.msg(domain.MsgCliHKinds))
 	for _, k := range snap.Kinds {
-		fmt.Fprintf(stdout, "  %s — %s\n", k.Code, i18n.KindName(lang, string(k.Code)))
+		fmt.Fprintf(stdout, "  %s — %s\n", k.Code, nm.KindName(string(k.Code)))
 	}
-	fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliHSystems)))
+	fmt.Fprintln(stdout, nm.msg(domain.MsgCliHSystems))
 	for _, s := range snap.Systems {
-		fmt.Fprintf(stdout, "  %s — %s\n", s.Code, i18n.SystemName(lang, string(s.Code)))
+		fmt.Fprintf(stdout, "  %s — %s\n", s.Code, nm.SystemName(string(s.Code)))
 	}
-	fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliHGroups)))
+	fmt.Fprintln(stdout, nm.msg(domain.MsgCliHGroups))
 	for _, g := range snap.Groups {
-		fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliGroupLine), g.SectionName, i18n.GroupName(lang, g.Code), g.Code))
+		fmt.Fprintln(stdout, nm.msg(domain.MsgCliGroupLine, g.SectionName, nm.GroupName(g.Code), g.Code))
 	}
-	fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliHParams)))
+	fmt.Fprintln(stdout, nm.msg(domain.MsgCliHParams))
 	// Порядок справки — канонический порядок каталога (единая реализация
 	// с карточкой — catalog.CompareParameterDefs); снимок из БД упорядочен
 	// по коду — сортируется копия.
@@ -278,14 +289,14 @@ func runCatalogList(ctx context.Context, opts *options, stdout, stderr io.Writer
 	slices.SortFunc(params, catalog.CompareParameterDefs)
 	for _, p := range params {
 		unit := cmp.Or(p.Unit, "—")
-		fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliParamLine),
-			p.Code, i18n.ParameterName(lang, p.Code), sectionOf(snap, p.Group), string(p.ValueType), unit,
-			i18n.PriorityName(lang, string(p.Priority.OrDefault()))))
+		fmt.Fprintln(stdout, nm.msg(domain.MsgCliParamLine,
+			p.Code, nm.ParameterName(p.Code), sectionOf(snap, p.Group), string(p.ValueType), unit,
+			nm.PriorityName(string(p.Priority.OrDefault()))))
 	}
-	fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliHAttrs)))
+	fmt.Fprintln(stdout, nm.msg(domain.MsgCliHAttrs))
 	for _, a := range snap.Attributes {
-		fmt.Fprintln(stdout, i18n.Message(lang, string(domain.MsgCliAttrListLine),
-			a.Code, i18n.AttributeName(lang, a.Code), string(a.Type)))
+		fmt.Fprintln(stdout, nm.msg(domain.MsgCliAttrListLine,
+			a.Code, nm.AttributeName(a.Code), string(a.Type)))
 	}
 	return 0
 }
@@ -295,49 +306,6 @@ func sectionOf(snap *catalog.Snapshot, group string) string {
 		return g.SectionName
 	}
 	return group
-}
-
-// canonicalizeFilter канонизирует значение словарного фильтра поиска
-// (material, subclass, adjustment, category): код либо отображаемое
-// название локали → стабильный код. Словарь category — каталожные коды
-// снимка базы команды (snap nil — фильтр category недопустим). Значение
-// base (тип записи) канонизируется как обозначение.
-func canonicalizeFilter(name, value string, snap *catalog.Snapshot) (string, error) {
-	switch name {
-	case "material":
-		if code, ok := i18n.MaterialCode(value); ok {
-			return code, nil
-		}
-		return value, domain.NewErrorf(domain.CodeValidationFailed,
-			domain.MsgUnknownMaterial, value)
-	case "subclass":
-		if code, ok := i18n.SubclassCode(value); ok {
-			return code, nil
-		}
-		return value, domain.NewErrorf(domain.CodeValidationFailed,
-			domain.MsgUnknownSubclass, value, strings.Join(domain.SubclassCodes(), ", "))
-	case "adjustment":
-		if code, ok := i18n.AdjustmentCode(value); ok {
-			return code, nil
-		}
-		return value, domain.NewErrorf(domain.CodeValidationFailed,
-			domain.MsgUnknownAdjust, value, strings.Join(domain.AdjustmentCodes(), ", "))
-	case "base":
-		canonical, err := domain.Canonicalize(value)
-		if err != nil {
-			return value, err
-		}
-		return canonical, nil
-	case "category":
-		if snap != nil {
-			if code, ok := i18n.CategoryCode(value, snap.CategoryCodes()); ok {
-				return code, nil
-			}
-			return value, domain.NewErrorf(domain.CodeValidationFailed,
-				domain.MsgUnknownCategory, value, strings.Join(snap.CategoryCodes(), ", "))
-		}
-	}
-	return value, nil
 }
 
 // runList — список записей с фильтрами; необязательный позиционный
@@ -381,7 +349,7 @@ func runList(ctx context.Context, opts *options, pos []string, stdout, stderr io
 			// Словарные фильтры: вход канонизируется к коду словаря
 			// (код либо отображаемое название локали — D9; category —
 			// коды каталожного словаря этой базы), base — как обозначение.
-			code, err := canonicalizeFilter(name, v, snap)
+			code, err := snap.CanonicalFilter(name, v)
 			if err != nil {
 				return fail(stderr, opts.langOf(), err)
 			}

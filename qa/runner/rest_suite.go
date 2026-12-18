@@ -304,7 +304,7 @@ func restSuite(ctx context.Context, r *report, srv, tmp string, l leg) {
 	r.check("rest/put-sections", "PUT /components: семантика секций — 200, секция применена",
 		status == http.StatusOK && strings.Contains(body, "TO-18"),
 		detail(status, body)...)
-	// text_list (notes): заметки массивом — карточка возвращает texts,
+	// ltext_list (notes): заметки массивом — карточка возвращает texts,
 	// фильтр attr.notes — равенство элементу, колонка values — строкой.
 	status, body, _ = cl.do(ctx, http.MethodPut, "/components/transistor/2N9013",
 		`{"name":"2N9013","attributes":{"notes":["заметка один","заметка два"]}}`, nil)

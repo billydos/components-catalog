@@ -44,26 +44,42 @@ func (t ValueType) Numeric() bool {
 }
 
 // AttrType — тип значения атрибута (docs/plan/03-data-model.md §10):
-// text | text_list | bool | int | number | enum.
+// text | text_list | bool | int | number | enum, а также локализуемые
+// тексты ltext | ltext_list (D14: значение без языка либо варианты по
+// языкам — переводы хранятся строкой на язык).
 type AttrType string
 
 // Реестр типов значений атрибутов (DB-значения колонки value_type).
 const (
-	AttrText     AttrType = "text"
-	AttrTextList AttrType = "text_list"
-	AttrBool     AttrType = "bool"
-	AttrInt      AttrType = "int"
-	AttrNumber   AttrType = "number"
-	AttrEnum     AttrType = "enum"
+	AttrText      AttrType = "text"
+	AttrTextList  AttrType = "text_list"
+	AttrLText     AttrType = "ltext"
+	AttrLTextList AttrType = "ltext_list"
+	AttrBool      AttrType = "bool"
+	AttrInt       AttrType = "int"
+	AttrNumber    AttrType = "number"
+	AttrEnum      AttrType = "enum"
 )
 
 // Valid сообщает, входит ли тип атрибута в реестр.
 func (t AttrType) Valid() bool {
 	switch t {
-	case AttrText, AttrTextList, AttrBool, AttrInt, AttrNumber, AttrEnum:
+	case AttrText, AttrTextList, AttrLText, AttrLTextList, AttrBool, AttrInt, AttrNumber, AttrEnum:
 		return true
 	}
 	return false
+}
+
+// Localizable сообщает, принимает ли тип варианты по языкам (ltext,
+// ltext_list): текст для чтения, который может иметь переводы.
+func (t AttrType) Localizable() bool {
+	return t == AttrLText || t == AttrLTextList
+}
+
+// List сообщает, является ли значение списком элементов (text_list,
+// ltext_list).
+func (t AttrType) List() bool {
+	return t == AttrTextList || t == AttrLTextList
 }
 
 // ConditionMode — роль условия в наборе условий параметра: required
@@ -87,7 +103,7 @@ func (m ConditionMode) Valid() bool {
 // компонента), secondary (дополнительный — градация по умолчанию), tertiary
 // (побочный — пост-тестовые и узкоспециальные характеристики). Пустая строка —
 // не задано, ранжируется как secondary. Отображаемое название градации —
-// бандлы internal/i18n: parampriority.<код> (D9).
+// данные каталога (D15).
 type Priority string
 
 // Реестр градаций значимости параметров (DB-значения колонки priority).
@@ -140,13 +156,13 @@ func CompareParameterDefs(a, b ParameterDef) int {
 }
 
 // KindDef — строка таблицы kinds: класс приборов. Отображаемое название —
-// бандлы internal/i18n: kind.<код> (D9).
+// данные каталога (D15).
 type KindDef struct {
 	Code domain.Kind
 }
 
 // SystemDef — строка таблицы designation_systems: система обозначений.
-// Отображаемые имя и пояснение — бандлы internal/i18n (D9).
+// Отображаемые имя и пояснение — данные каталога (D15).
 type SystemDef struct {
 	Code domain.System
 }
@@ -159,7 +175,7 @@ type SystemKindRef struct {
 }
 
 // UnitDef — строка таблицы units: каноническая единица измерения (код —
-// латиница). Название и символ — бандлы internal/i18n (D9).
+// латиница). Название и символ — данные каталога (D15).
 type UnitDef struct {
 	Code string
 }
@@ -168,8 +184,8 @@ type UnitDef struct {
 // category (применение/характеристика прибора — переключательный,
 // импульсный, малошумящий…; ортогонален подклассу — функции перехода).
 // Словарь — данные каталога (расширяется секцией catalog без правки
-// кода); отображаемое название — бандлы internal/i18n: category.<код>,
-// расширения без записи в бандле отображаются кодом (D9).
+// кода); отображаемое название — данные каталога (D15), код без
+// названия отображается кодом.
 type CategoryDef struct {
 	Code string
 }
@@ -177,8 +193,8 @@ type CategoryDef struct {
 // SourceTypeDef — строка таблицы source_types: код словаря типов
 // источников данных записи (план 03 §13): book, handbook, journal,
 // standard, spec, datasheet, web. Словарь — данные каталога (расширяется
-// секцией catalog); отображаемое название — бандлы internal/i18n:
-// sourcetype.<код>, расширения без записи в бандле отображаются кодом (D9).
+// секцией catalog); отображаемое название — данные каталога (D15),
+// код без названия отображается кодом.
 type SourceTypeDef struct {
 	Code string
 }
@@ -186,7 +202,7 @@ type SourceTypeDef struct {
 // ConditionDef — строка таблицы conditions: условие измерения/контекста
 // значения. Unit "" — безразмерное условие; AllowNegative разрешает
 // неположительные значения (temp), по умолчанию условия положительны.
-// Отображаемое название — бандлы internal/i18n (D9).
+// Отображаемое название — данные каталога (D15).
 type ConditionDef struct {
 	Code          string
 	Unit          string
@@ -195,7 +211,7 @@ type ConditionDef struct {
 
 // GroupDef — строка таблицы parameter_groups: группа параметров с именем
 // секции файла наполнения и REST (SectionName — ключ формата, ASCII).
-// Отображаемое название группы — бандлы internal/i18n (D9).
+// Отображаемое название группы — данные каталога (D15).
 type GroupDef struct {
 	Code        string
 	SectionName string
@@ -222,7 +238,7 @@ type ConditionSet struct {
 // ParameterDef — строка таблицы parameters вместе с применимостью к классам
 // (parameter_kinds), enum-значениями и наборами условий. Kinds пуст —
 // параметр применим ко всем классам, включая добавленные в будущем (D7).
-// DisplayName параметра — бандлы internal/i18n: param.<код> (D9).
+// DisplayName параметра — данные каталога (D15).
 type ParameterDef struct {
 	Code           string
 	Group          string
@@ -246,7 +262,7 @@ func (p *ParameterDef) AppliesTo(kind domain.Kind) bool {
 
 // AttributeDef — строка таблицы attributes вместе с применимостью к классам
 // (attribute_kinds) и enum-значениями. Kinds пуст — все классы (D7).
-// DisplayName атрибута — бандлы internal/i18n: attr.<код> (D9).
+// DisplayName атрибута — данные каталога (D15).
 type AttributeDef struct {
 	Code           string
 	GroupName      string
@@ -266,7 +282,7 @@ func (a *AttributeDef) AppliesTo(kind domain.Kind) bool {
 
 // RuleDef — строка таблицы validation_rules: именованный код-валидатор;
 // реализации — в реестре этого пакета, привязка — данными. Строка — якорь
-// FK; описание правила — бандлы internal/i18n: rule.<код> (D9).
+// FK; описание правила — данные каталога (D15).
 type RuleDef struct {
 	Code string
 }
@@ -282,7 +298,8 @@ type KindRuleRef struct {
 // Snapshot — иммутабельный снимок каталога: все определения (классы,
 // системы обозначений и применимость, семейства, единицы, условия, группы,
 // параметры с применимостью/enum/наборами условий, атрибуты, именованные
-// правила и их привязка к классам). Заполняется транспортом (storage,
+// правила и их привязка к классам) и хранимые названия всех кодов каталога
+// и словарей, связанных с кодом (D14, D15). Заполняется транспортом (storage,
 // этап 3) либо применением каталога (ApplyCatalog); после заполнения
 // не мутирует — кэш заменяет снимок целиком по указателю
 // (docs/plan/01-architecture.md §2.2).
@@ -301,8 +318,16 @@ type Snapshot struct {
 	Rules       []RuleDef
 	KindRules   []KindRuleRef
 
-	once sync.Once
-	idx  *snapshotIndex
+	// Names — хранимые названия определений (таблица catalog_names) в
+	// каноническом порядке групп; на свежей базе — названия сида (D15),
+	// на существующей — названия, перенесённые шагом миграции и
+	// импортами каталога.
+	Names []NameRow
+
+	once      sync.Once
+	idx       *snapshotIndex
+	namesOnce sync.Once // индекс названий: строится при первом обращении
+	nameIdx   map[NameKey]Localized
 }
 
 type systemKindKey struct {
@@ -574,7 +599,8 @@ func RowsEqual(a, b *Snapshot) bool {
 		rowsEqual(a.Parameters, b.Parameters,
 			func(r ParameterDef) string { return r.Code }, parametersEqual) &&
 		rowsEqual(a.Attributes, b.Attributes,
-			func(r AttributeDef) string { return r.Code }, attributesEqual)
+			func(r AttributeDef) string { return r.Code }, attributesEqual) &&
+		setsEqual(a.Names, b.Names)
 }
 
 // setsEqual — равенство множеств сравнимых строк (дубликаты в снимке
@@ -676,6 +702,7 @@ func (s *Snapshot) Clone() *Snapshot {
 		Attributes:  slices.Clone(s.Attributes),
 		Rules:       slices.Clone(s.Rules),
 		KindRules:   slices.Clone(s.KindRules),
+		Names:       slices.Clone(s.Names),
 	}
 	for i := range out.Parameters {
 		p := &out.Parameters[i]

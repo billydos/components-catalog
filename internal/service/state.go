@@ -122,15 +122,8 @@ func (s *stateMerger) loadState(ctx context.Context, tx *storage.Tx, deviceID in
 		fields:        explicitFieldsOf(storedFields, p.Fields),
 	}
 	for _, a := range attrs {
-		// Форма значения — по типу атрибута каталога: text_list — список
-		// строк группы, прочие — скаляр первой строки.
-		av := catalog.AttributeValue{Attribute: a.Attribute, Num: a.Num, Bool: a.Bool}
-		if def, ok := s.snap.Attribute(a.Attribute); ok && def.Type == catalog.AttrTextList {
-			av.Texts = a.Texts
-		} else {
-			av.Text = a.Text
-		}
-		st.attributes = append(st.attributes, av)
+		// Форма значения — по типу атрибута каталога (attrValueOf).
+		st.attributes = append(st.attributes, attrValueOf(s.snap, a))
 	}
 	st.variants = make([]stateVariant, 0, len(variants))
 	byVariant := make(map[int64]int, len(variants))
@@ -150,13 +143,7 @@ func (s *stateMerger) loadState(ctx context.Context, tx *storage.Tx, deviceID in
 			continue
 		}
 		for _, a := range rows {
-			av := catalog.AttributeValue{Attribute: a.Attribute, Num: a.Num, Bool: a.Bool}
-			if def, ok := s.snap.Attribute(a.Attribute); ok && def.Type == catalog.AttrTextList {
-				av.Texts = a.Texts
-			} else {
-				av.Text = a.Text
-			}
-			st.variants[idx].Attributes = append(st.variants[idx].Attributes, av)
+			st.variants[idx].Attributes = append(st.variants[idx].Attributes, attrValueOf(s.snap, a))
 		}
 	}
 	for _, vr := range values {
@@ -272,7 +259,10 @@ func (s *stateMerger) merge(cur *deviceState, in *DeviceInput, explicit []domain
 	}
 	// Секции групп: заменяется только группа секции входа; значения
 	// канонизируются по параметрам каталога (порядок разных параметров
-	// значимостью не обладает — docs/fill-format.md §4).
+	// значимостью не обладает — docs/fill-format.md §4). Явно пустая
+	// секция ([]) очищает группу и не оставляет в состоянии ключа пустой
+	// группы: иначе повторный импорт того же файла видел бы лишнюю группу
+	// и каждый раз давал Updated.
 	maps.Copy(out.groupValues, cur.groupValues)
 	for _, sec := range in.Sections {
 		g, _ := s.snap.GroupBySection(sec.Section)
@@ -284,7 +274,11 @@ func (s *stateMerger) merge(cur *deviceState, in *DeviceInput, explicit []domain
 				Conditions: sortedCondsInput(v.Conditions),
 			})
 		}
-		out.groupValues[g.Code] = s.canonicalValues(vals)
+		if vals = s.canonicalValues(vals); len(vals) == 0 {
+			delete(out.groupValues, g.Code)
+			continue
+		}
+		out.groupValues[g.Code] = vals
 	}
 	// Исполнения: nil — не менять, иначе полная замена набора. Значения
 	// несут имя секции группы, в которой стоят (проверка принадлежности
@@ -422,6 +416,21 @@ func compareParameterCodes(snap *catalog.Snapshot, a, b string) int {
 func normalizeAttrs(vals []catalog.AttributeValue) []catalog.AttributeValue {
 	out := append([]catalog.AttributeValue(nil), vals...)
 	slices.SortStableFunc(out, func(a, b catalog.AttributeValue) int { return cmp.Compare(a.Attribute, b.Attribute) })
+	// Варианты по языкам — по коду языка (порядок чтения из хранилища).
+	for i := range out {
+		out[i].Localized = normalizedLocalized(out[i].Localized)
+	}
+	return out
+}
+
+// normalizedLocalized — копия вариантов, упорядоченная по коду языка
+// (порядок языков во входе значимостью не обладает).
+func normalizedLocalized(loc []catalog.LocalizedText) []catalog.LocalizedText {
+	if len(loc) < 2 {
+		return loc
+	}
+	out := append([]catalog.LocalizedText(nil), loc...)
+	slices.SortStableFunc(out, func(a, b catalog.LocalizedText) int { return cmp.Compare(a.Lang, b.Lang) })
 	return out
 }
 
@@ -465,9 +474,18 @@ func attrsEqual(a, b []catalog.AttributeValue) bool {
 func attrEqual(a, b catalog.AttributeValue) bool {
 	return a.Attribute == b.Attribute &&
 		strPtrEqual(a.Text, b.Text) &&
-		slices.Equal(a.Texts, b.Texts) &&
+		(a.Texts == nil) == (b.Texts == nil) && slices.Equal(a.Texts, b.Texts) &&
+		(a.Localized == nil) == (b.Localized == nil) &&
+		slices.EqualFunc(a.Localized, b.Localized, sameLocalizedText) &&
 		numPtrEqual(a.Num, b.Num) &&
 		boolPtrEqual(a.Bool, b.Bool)
+}
+
+// sameLocalizedText различает скаляр и список даже из одного элемента.
+// Иначе Skipped обходит проверку формы при повторной записи через Go API.
+func sameLocalizedText(a, b catalog.LocalizedText) bool {
+	return a.Lang == b.Lang && strPtrEqual(a.Text, b.Text) &&
+		(a.Texts == nil) == (b.Texts == nil) && slices.Equal(a.Texts, b.Texts)
 }
 
 // groupValuesEqual — сравнение по группам каталога; значения группы —

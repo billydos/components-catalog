@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
 	"github.com/billydos/components-catalog/internal/i18n"
 	"github.com/billydos/components-catalog/internal/importer"
@@ -28,11 +29,11 @@ func (a *API) handleKinds(w *responseWriter, r *http.Request, _ map[string]strin
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
-	lang := requestLang(r)
+	nm := newNames(snap, requestLang(r))
 	resp := kindsResponseJSON{Kinds: make([]kindDefJSON, 0, len(snap.Kinds))}
 	for _, k := range snap.Kinds {
 		resp.Kinds = append(resp.Kinds, kindDefJSON{
-			Code: string(k.Code), Name: i18n.KindName(lang, string(k.Code)),
+			Code: string(k.Code), Name: nm.KindName(string(k.Code)),
 		})
 	}
 	varyLanguage(w)
@@ -56,7 +57,7 @@ func (a *API) handleCatalog(w *responseWriter, r *http.Request, _ map[string]str
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	writeJSON(w, http.StatusOK, catalogToJSON(lang, snap))
+	writeJSON(w, http.StatusOK, catalogToJSON(newNames(snap, lang), snap))
 }
 
 // handleStats — GET /api/v1/stats: количества по классам, версия схемы,
@@ -81,36 +82,21 @@ func (a *API) handleStats(w *responseWriter, r *http.Request, _ map[string]strin
 		}
 	}
 	if kind := values.Get("kind"); kind != "" {
-		// Валидация класса — до чтения ревизий и ETag: ошибки 400
-		// приоритетнее отсечения 304, в том числе для If-None-Match: *
-		// (как у handleSearch); заодно charset ETag гарантирован словарём
-		// классов каталога.
-		if err := checkKind(r, a.app, domain.Kind(kind)); err != nil {
-			a.writeDomainErr(w, r, err, true)
-			return
-		}
-		catalogRev, dataRev, err := a.app.Revisions(r.Context())
-		if err != nil {
-			a.writeErr(w, r, err)
-			return
-		}
-		// ETag до агрегатного чтения: повторные заходы дашборда
-		// отсекаются 304 до сканирования данных класса (состав агрегатов
-		// локализуется именами параметров — ETag и Vary с локалью).
 		lang := requestLang(r)
-		varyLanguage(w)
-		etag := statsETag(catalogRev, dataRev, kind, lang)
-		w.Header().Set("ETag", etag)
-		if etagMatch(r, etag) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		ps, err := a.app.Services().Devices.ParameterStats(r.Context(), domain.Kind(kind))
-		if err != nil {
-			a.writeDomainErr(w, r, err, true)
-			return
-		}
-		writeJSON(w, http.StatusOK, parameterStatsToJSON(lang, ps))
+		a.serveVersioned(w, r, func(view *service.ReadView) (string, any, error) {
+			if _, ok := view.Snapshot.Kind(domain.Kind(kind)); !ok {
+				return "", nil, domain.NewErrorf(domain.CodeValidationFailed, domain.MsgKindUnknown, kind)
+			}
+			tag := statsETag(view.Snapshot.Revision, view.DataRevision, kind, lang)
+			if etagMatch(r, tag) {
+				return tag, nil, nil
+			}
+			ps, err := view.ParameterStats(r.Context(), domain.Kind(kind))
+			if err != nil {
+				return "", nil, err
+			}
+			return tag, parameterStatsToJSON(newNames(view.Snapshot, lang), ps), nil
+		})
 		return
 	}
 	st, err := a.app.Stats(r.Context())
@@ -146,57 +132,69 @@ func parseStrictQuery(r *http.Request) (url.Values, error) {
 
 // handleSearch — GET /api/v1/components: подстрока обозначения, система,
 // фильтры полей/атрибутов/параметров, сортировка, пагинация; ETag —
-// data_revision, хэш канонической строки запроса и локаль представления
-// (разные фильтры или локали — разные ETag; Vary: Accept-Language).
+// ревизии каталога и данных, хэш канонической строки запроса и локаль
+// представления (разные фильтры или локали — разные ETag; Vary:
+// Accept-Language).
 // Разбор параметров и сервисная валидация запроса — строго
 // до проверки ETag: ошибки 400 (транспортные и семантические) приоритетнее
 // отсечения 304, в том числе для If-None-Match: *.
 func (a *API) handleSearch(w *responseWriter, r *http.Request, _ map[string]string) {
-	lang := requestLang(r)
-	snap, err := a.app.Snapshot(r.Context())
-	if err != nil {
-		a.writeDomainErr(w, r, err, true)
-		return
-	}
 	values, err := parseStrictQuery(r)
 	if err != nil {
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
-	q, err := parseSearchQuery(values, snap)
+	lang := requestLang(r)
+	a.serveVersioned(w, r, func(view *service.ReadView) (string, any, error) {
+		q, err := parseSearchQuery(values, view.Snapshot)
+		if err != nil {
+			return "", nil, err
+		}
+		if err := view.ValidateSearch(q); err != nil {
+			return "", nil, err
+		}
+		tag := searchETag(view.Snapshot.Revision, view.DataRevision, values, lang)
+		if etagMatch(r, tag) {
+			return tag, nil, nil
+		}
+		page, err := view.Search(r.Context(), q)
+		if err != nil {
+			return "", nil, err
+		}
+		return tag, searchPageToJSON(newNames(view.Snapshot, lang), q.Values, page), nil
+	})
+}
+
+// serveVersioned читает ревизии и тело ответа по одному снимку. После
+// валидации запроса read может вернуть только ETag для ответа 304.
+func (a *API) serveVersioned(w *responseWriter, r *http.Request, read func(*service.ReadView) (string, any, error)) {
+	tag, body, err := func() (string, any, error) {
+		view, err := a.app.ReadView(r.Context())
+		if err != nil {
+			return "", nil, err
+		}
+		defer view.Close() // освобождаем соединение до отправки ответа клиенту
+		return read(view)
+	}()
 	if err != nil {
 		a.writeDomainErr(w, r, err, true)
-		return
-	}
-	if err := a.app.Services().Devices.ValidateSearch(r.Context(), q); err != nil {
-		a.writeDomainErr(w, r, err, true)
-		return
-	}
-	_, dataRev, err := a.app.Revisions(r.Context())
-	if err != nil {
-		a.writeErr(w, r, err)
 		return
 	}
 	varyLanguage(w)
-	etag := searchETag(dataRev, values, lang)
-	w.Header().Set("ETag", etag)
-	if etagMatch(r, etag) {
+	w.Header().Set("ETag", tag)
+	if body == nil {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	page, err := a.app.Services().Devices.Search(r.Context(), q)
-	if err != nil {
-		a.writeDomainErr(w, r, err, true)
-		return
-	}
-	writeJSON(w, http.StatusOK, searchPageToJSON(lang, q.Values, page))
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleGet — GET /api/v1/components/{kind}/{designation}: карточка
 // (поля, атрибуты, группы значений, исполнения, аналоги, производители).
 func (a *API) handleGet(w *responseWriter, r *http.Request, params map[string]string) {
 	kind := domain.Kind(params["kind"])
-	if err := checkKind(r, a.app, kind); err != nil {
+	snap, err := checkKind(r, a.app, kind)
+	if err != nil {
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
@@ -211,7 +209,7 @@ func (a *API) handleGet(w *responseWriter, r *http.Request, params map[string]st
 		return
 	}
 	varyLanguage(w)
-	writeJSON(w, http.StatusOK, cardToJSON(requestLang(r), card))
+	writeJSON(w, http.StatusOK, cardToJSON(newNames(snap, requestLang(r)), card))
 }
 
 // handleGetByID — GET /api/v1/components/id/{id}: карточка по стабильному
@@ -220,6 +218,11 @@ func (a *API) handleGetByID(w *responseWriter, r *http.Request, params map[strin
 	id, err := strconv.ParseInt(params["id"], 10, 64)
 	if err != nil {
 		a.writeError(w, r, http.StatusBadRequest, domain.CodeValidationFailed, domain.MsgApiBadID)
+		return
+	}
+	snap, err := a.app.Snapshot(r.Context())
+	if err != nil {
+		a.writeDomainErr(w, r, err, true)
 		return
 	}
 	card, found, err := a.app.Services().Devices.GetByID(r.Context(), id)
@@ -233,7 +236,7 @@ func (a *API) handleGetByID(w *responseWriter, r *http.Request, params map[strin
 		return
 	}
 	varyLanguage(w)
-	writeJSON(w, http.StatusOK, cardToJSON(requestLang(r), card))
+	writeJSON(w, http.StatusOK, cardToJSON(newNames(snap, requestLang(r)), card))
 }
 
 // handleSuggest — GET /api/v1/suggest: автодополнение по префиксу
@@ -517,7 +520,14 @@ func (a *API) handleCreate(w *responseWriter, r *http.Request, _ map[string]stri
 			domain.MsgApiCardNotFound, p.Designation)
 		return
 	}
-	writeJSON(w, http.StatusCreated, upsertResponseJSON{Outcome: string(outcome), Card: cardToJSON(requestLang(r), card)})
+	snap, err := a.app.Snapshot(r.Context())
+	if err != nil {
+		a.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, upsertResponseJSON{
+		Outcome: string(outcome), Card: cardToJSON(newNames(snap, requestLang(r)), card),
+	})
 }
 
 // handlePut — PUT /api/v1/components/{kind}/{designation}: upsert
@@ -525,7 +535,8 @@ func (a *API) handleCreate(w *responseWriter, r *http.Request, _ map[string]stri
 // (422 designation_mismatch).
 func (a *API) handlePut(w *responseWriter, r *http.Request, params map[string]string) {
 	kind := domain.Kind(params["kind"])
-	if err := checkKind(r, a.app, kind); err != nil {
+	snap, err := checkKind(r, a.app, kind)
+	if err != nil {
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
@@ -566,14 +577,16 @@ func (a *API) handlePut(w *responseWriter, r *http.Request, params map[string]st
 			domain.MsgApiCardNotFound, pathDesignation)
 		return
 	}
-	writeJSON(w, http.StatusOK, upsertResponseJSON{Outcome: string(outcome), Card: cardToJSON(requestLang(r), card)})
+	writeJSON(w, http.StatusOK, upsertResponseJSON{
+		Outcome: string(outcome), Card: cardToJSON(newNames(snap, requestLang(r)), card),
+	})
 }
 
 // handleDelete — DELETE /api/v1/components/{kind}/{designation}:
 // удаление (каскад из devices по дочерним таблицам, чистка сирот).
 func (a *API) handleDelete(w *responseWriter, r *http.Request, params map[string]string) {
 	kind := domain.Kind(params["kind"])
-	if err := checkKind(r, a.app, kind); err != nil {
+	if _, err := checkKind(r, a.app, kind); err != nil {
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
@@ -614,10 +627,10 @@ func (a *API) readRecordBody(w *responseWriter, r *http.Request) (service.Device
 // handleSourcesList — GET /api/v1/sources: страница реестра источников
 // в порядке кода (CC-17): q — подстрока по коду/названию
 // (регистронезависимо; кириллица — postgres), limit/offset — пагинация.
-// ETag — по data_revision, канонической строке запроса и локали
-// представления (searchETag): изменение реестра двигает ревизию,
-// повторные заходы отсекаются 304. Повтор разбираемого параметра и
-// посторонний ключ запроса — 400.
+// ETag — по ревизиям каталога и данных, канонической строке запроса и
+// локали представления (searchETag): изменение реестра или названий
+// каталога двигает ревизию, повторные заходы отсекаются 304. Повтор
+// разбираемого параметра и посторонний ключ запроса — 400.
 func (a *API) handleSourcesList(w *responseWriter, r *http.Request, _ map[string]string) {
 	values, err := parseStrictQuery(r)
 	if err != nil {
@@ -654,25 +667,18 @@ func (a *API) handleSourcesList(w *responseWriter, r *http.Request, _ map[string
 		}
 		q.Offset = n
 	}
-	_, dataRev, err := a.app.Revisions(r.Context())
-	if err != nil {
-		a.writeErr(w, r, err)
-		return
-	}
 	lang := requestLang(r)
-	varyLanguage(w)
-	etag := searchETag(dataRev, values, lang)
-	w.Header().Set("ETag", etag)
-	if etagMatch(r, etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	page, err := a.app.Services().Sources.Page(r.Context(), q)
-	if err != nil {
-		a.writeDomainErr(w, r, err, true)
-		return
-	}
-	writeJSON(w, http.StatusOK, sourcesPageToJSON(lang, page))
+	a.serveVersioned(w, r, func(view *service.ReadView) (string, any, error) {
+		tag := searchETag(view.Snapshot.Revision, view.DataRevision, values, lang)
+		if etagMatch(r, tag) {
+			return tag, nil, nil
+		}
+		page, err := view.SourcePage(r.Context(), q)
+		if err != nil {
+			return "", nil, err
+		}
+		return tag, sourcesPageToJSON(newNames(view.Snapshot, lang), page), nil
+	})
 }
 
 // handleSourceGet — GET /api/v1/sources/{code}: определение источника
@@ -688,8 +694,13 @@ func (a *API) handleSourceGet(w *responseWriter, r *http.Request, params map[str
 			domain.MsgApiSourceNotFound, params["code"])
 		return
 	}
+	snap, err := a.app.Snapshot(r.Context())
+	if err != nil {
+		a.writeDomainErr(w, r, err, true)
+		return
+	}
 	varyLanguage(w)
-	writeJSON(w, http.StatusOK, sourceToJSON(requestLang(r), *def))
+	writeJSON(w, http.StatusOK, sourceToJSON(newNames(snap, requestLang(r)), *def))
 }
 
 // handleSourcesApply — POST /api/v1/sources: применение определений
@@ -763,15 +774,17 @@ func varyLanguage(w *responseWriter) {
 }
 
 // checkKind — класс пути существует в каталоге (текст ошибки — общий
-// с сервисным слоем контракт).
-func checkKind(r *http.Request, app *service.App, kind domain.Kind) error {
+// с сервисным слоем контракт); возвращает снимок каталога: хендлерам,
+// которым снимок нужен для разрешителя отображаемых строк, не читают его
+// повторно.
+func checkKind(r *http.Request, app *service.App, kind domain.Kind) (*catalog.Snapshot, error) {
 	snap, err := app.Snapshot(r.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, ok := snap.Kind(kind); !ok {
-		return domain.NewErrorf(domain.CodeValidationFailed,
+		return nil, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgKindUnknown, string(kind))
 	}
-	return nil
+	return snap, nil
 }

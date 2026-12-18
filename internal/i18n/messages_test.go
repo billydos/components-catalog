@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
 	"github.com/billydos/components-catalog/internal/i18n"
+	"github.com/billydos/components-catalog/seed"
 )
 
 // Полнота каталога сообщений (этап 8.3, D9): каждый MsgID реестра domain
@@ -130,111 +132,6 @@ func TestMessageRender(t *testing.T) {
 	}
 }
 
-// Словарь материалов: полнота бандлов для всех кодов domain.Materials и
-// канонизация входа (код либо название локали → код, D9).
-func TestMaterialDictionary(t *testing.T) {
-	for _, m := range domain.Materials() {
-		for _, l := range i18n.Languages() {
-			if !i18n.HasString(l, "material."+m.Code) {
-				t.Errorf("бандл %s: нет материала %q", string(l), m.Code)
-			}
-		}
-	}
-	cases := map[string]string{
-		"si":        "si",
-		"кремний":   "si",
-		"silicon":   "si",
-		"германий":  "ge",
-		"germanium": "ge",
-		"gaas":      "gaas",
-	}
-	for in, want := range cases {
-		got, ok := i18n.MaterialCode(in)
-		if !ok || got != want {
-			t.Errorf("MaterialCode(%q) = %q,%v; want %q", in, got, ok, want)
-		}
-	}
-	if _, ok := i18n.MaterialCode("медь"); ok {
-		t.Error("медь ошибочно канонизируется")
-	}
-	if _, ok := i18n.MaterialCode(""); ok {
-		t.Error("пустая строка ошибочно канонизируется")
-	}
-}
-
-// Словари подклассов и способов подстройки: полнота бандлов и канонизация
-// входа фильтров (код либо название локали → код, D9).
-func TestSubclassDictionary(t *testing.T) {
-	for _, s := range domain.Subclasses() {
-		for _, l := range i18n.Languages() {
-			if !i18n.HasString(l, "subclass."+s.Code) {
-				t.Errorf("бандл %s: нет подкласса %q", string(l), s.Code)
-			}
-		}
-	}
-	cases := map[string]string{
-		"bjt": "bjt",
-		"биполярный транзистор":           "bjt",
-		"bipolar transistor":              "bjt",
-		"стабилитрон":                     "zener",
-		"zener (voltage-regulator) diode": "zener",
-	}
-	for in, want := range cases {
-		got, ok := i18n.SubclassCode(in)
-		if !ok || got != want {
-			t.Errorf("SubclassCode(%q) = %q,%v; want %q", in, got, ok, want)
-		}
-	}
-	if _, ok := i18n.SubclassCode("самодельный"); ok {
-		t.Error("самодельный подкласс ошибочно канонизируется")
-	}
-}
-
-func TestAdjustmentDictionary(t *testing.T) {
-	for _, a := range domain.Adjustments() {
-		for _, l := range i18n.Languages() {
-			if !i18n.HasString(l, "adjustment."+a.Code) {
-				t.Errorf("бандл %s: нет способа подстройки %q", string(l), a.Code)
-			}
-		}
-	}
-	cases := map[string]string{
-		"fixed":        "fixed",
-		"постоянный":   "fixed",
-		"переменный":   "variable",
-		"variable":     "variable",
-		"подстроечный": "preset",
-	}
-	for in, want := range cases {
-		got, ok := i18n.AdjustmentCode(in)
-		if !ok || got != want {
-			t.Errorf("AdjustmentCode(%q) = %q,%v; want %q", in, got, ok, want)
-		}
-	}
-}
-
-// Категории — каталожный словарь: канонизация по кодам каталога и
-// названиям бандлов; расширения без бандла — только точным кодом.
-func TestCategoryCode(t *testing.T) {
-	codes := []string{"general_purpose", "power", "custom_ext"}
-	cases := map[string]string{
-		"general_purpose": "general_purpose",
-		"универсальный":   "general_purpose",
-		"general purpose": "general_purpose",
-		"custom_ext":      "custom_ext",
-	}
-	for in, want := range cases {
-		got, ok := i18n.CategoryCode(in, codes)
-		if !ok || got != want {
-			t.Errorf("CategoryCode(%q) = %q,%v; want %q", in, got, ok, want)
-		}
-	}
-	// Название локали без кода в каталоге — не канонизируется.
-	if _, ok := i18n.CategoryCode("precision", codes); ok {
-		t.Error("код вне каталога ошибочно канонизируется названием")
-	}
-}
-
 // Инженерное форматирование значений (этап 8.4): производные единицы
 // отображения и разделитель локали.
 func TestFormatValue(t *testing.T) {
@@ -279,10 +176,53 @@ func TestFormatValue(t *testing.T) {
 		{i18n.En, "pF", 0.0009999999, "0.001 pF"},
 		{i18n.En, "pF", 1e-6, "0.000001 pF"},
 	}
+	// Символы единиц — данные каталога (D15): снимок сида в памяти.
+	snap, probs := catalog.ApplyCatalog(nil, seed.Catalog())
+	if len(probs) != 0 {
+		t.Fatalf("проблемы применения сидов: %v", probs)
+	}
+	symbols := func(lang i18n.Language) func(unit string) string {
+		return func(unit string) string {
+			key := catalog.DefinitionName(catalog.NameUnits, unit, catalog.SymbolField)
+			return snap.NameIn(key, string(lang))
+		}
+	}
 	for _, c := range cases {
-		if got := i18n.FormatValue(c.lang, c.unit, c.v); got != c.want {
+		if got := i18n.FormatValue(c.lang, c.unit, c.v, symbols(c.lang)); got != c.want {
 			t.Errorf("FormatValue(%s, %s, %v) = %q; want %q", c.lang, c.unit, c.v, got, c.want)
 		}
+	}
+}
+
+// FormatValue выводит именно поданный символ — там, где единица идёт без
+// приставки (нулевой порядок, ноль, единица без таблицы приставок);
+// значения с приставками собирают таблицы кода.
+func TestFormatValueUsesSymbol(t *testing.T) {
+	symbol := func(unit string) string {
+		if unit == "V" {
+			return "Вольт"
+		}
+		return "[" + unit + "]"
+	}
+	cases := []struct {
+		unit string
+		v    float64
+		want string
+	}{
+		{"V", 5, "5 Вольт"},
+		{"V", 0, "0 Вольт"},
+		{"V", 4700, "4.7 kV"}, // приставка — таблицами кода, не символом
+		{"degC", 125, "125 [degC]"},
+		{"", 42, "42"},
+	}
+	for _, c := range cases {
+		if got := i18n.FormatValue(i18n.En, c.unit, c.v, symbol); got != c.want {
+			t.Errorf("FormatValue(en, %s, %v) = %q; want %q", c.unit, c.v, got, c.want)
+		}
+	}
+	// Ниль-символ не паникует: единица выводится своим кодом.
+	if got := i18n.FormatValue(i18n.En, "degC", 1, nil); got != "1 degC" {
+		t.Errorf("FormatValue с ниль-символом = %q", got)
 	}
 }
 

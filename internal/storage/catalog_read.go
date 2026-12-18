@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
 
 	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
@@ -15,57 +17,134 @@ import (
 // снимке старые и новые определения, а Revision соответствует загруженным
 // строкам. Уровень REPEATABLE READ переносим: pgx задаёт его явно,
 // sqlite-драйвер игнорирует — WAL-транзакция чтения и так держит стабильный
-// снапшот на всё время транзакции. Порядок строк детерминирован (ORDER BY),
-// чтобы снимки одной базы были сравнимы.
+// снапшот на всё время транзакции. Порядок кодов не зависит от локали СУБД.
 func (d *DB) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {
 	tx, err := d.reads.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck — чтение без побочных эффектов
+	return loadSnapshot(ctx, tx)
+}
 
-	rev, err := catalogRevision(ctx, tx)
+// LoadSnapshot читает снимок каталога внутри транзакции — тем же
+// составом, что и чтение из пула (шаг миграции, меняющий данные каталога,
+// видит состояние своей транзакции).
+func (t *Tx) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {
+	return loadSnapshot(ctx, t.tx)
+}
+
+// loadSnapshot — чтение снимка каталога одним запросником.
+func loadSnapshot(ctx context.Context, q queryer) (*catalog.Snapshot, error) {
+	rev, err := catalogRevision(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	snap := &catalog.Snapshot{Revision: rev}
-	if snap.Kinds, err = loadKinds(ctx, tx); err != nil {
+	if snap.Kinds, err = loadKinds(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Systems, err = loadSystems(ctx, tx); err != nil {
+	if snap.Systems, err = loadSystems(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.SystemKinds, err = loadSystemKinds(ctx, tx); err != nil {
+	if snap.SystemKinds, err = loadSystemKinds(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Units, err = loadUnits(ctx, tx); err != nil {
+	if snap.Units, err = loadUnits(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Categories, err = loadCategories(ctx, tx); err != nil {
+	if snap.Categories, err = loadCategories(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.SourceTypes, err = loadSourceTypes(ctx, tx); err != nil {
+	if snap.SourceTypes, err = loadSourceTypes(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Conditions, err = loadConditions(ctx, tx); err != nil {
+	if snap.Conditions, err = loadConditions(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Groups, err = loadGroups(ctx, tx); err != nil {
+	if snap.Groups, err = loadGroups(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Rules, err = loadRules(ctx, tx); err != nil {
+	if snap.Rules, err = loadRules(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.KindRules, err = loadKindRules(ctx, tx); err != nil {
+	if snap.KindRules, err = loadKindRules(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Parameters, err = loadParameters(ctx, tx); err != nil {
+	if snap.Parameters, err = loadParameters(ctx, q); err != nil {
 		return nil, err
 	}
-	if snap.Attributes, err = loadAttributeDefs(ctx, tx); err != nil {
+	if snap.Attributes, err = loadAttributeDefs(ctx, q); err != nil {
 		return nil, err
 	}
+	if snap.Names, err = loadNames(ctx, q); err != nil {
+		return nil, err
+	}
+	sortSnapshotCodes(snap)
 	return snap, nil
+}
+
+// sortSnapshotCodes упорядочивает коды побайтово до построения индексов.
+// Сортировка в СУБД зависит от локали базы, а снимок задаёт единый
+// порядок для каталога, статистики и экспорта.
+func sortSnapshotCodes(snap *catalog.Snapshot) {
+	slices.SortFunc(snap.Kinds, func(a, b catalog.KindDef) int { return cmp.Compare(a.Code, b.Code) })
+	slices.SortFunc(snap.Systems, func(a, b catalog.SystemDef) int { return cmp.Compare(a.Code, b.Code) })
+	slices.SortFunc(snap.SystemKinds, func(a, b catalog.SystemKindRef) int {
+		return cmp.Or(cmp.Compare(a.System, b.System), cmp.Compare(a.Kind, b.Kind))
+	})
+	slices.SortFunc(snap.Units, func(a, b catalog.UnitDef) int { return cmp.Compare(a.Code, b.Code) })
+	slices.SortFunc(snap.Categories, func(a, b catalog.CategoryDef) int { return cmp.Compare(a.Code, b.Code) })
+	slices.SortFunc(snap.SourceTypes, func(a, b catalog.SourceTypeDef) int { return cmp.Compare(a.Code, b.Code) })
+	slices.SortFunc(snap.Conditions, func(a, b catalog.ConditionDef) int { return cmp.Compare(a.Code, b.Code) })
+	slices.SortFunc(snap.Groups, func(a, b catalog.GroupDef) int {
+		return cmp.Or(cmp.Compare(a.SortOrder, b.SortOrder), cmp.Compare(a.Code, b.Code))
+	})
+	slices.SortFunc(snap.Rules, func(a, b catalog.RuleDef) int { return cmp.Compare(a.Code, b.Code) })
+	slices.SortFunc(snap.KindRules, func(a, b catalog.KindRuleRef) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Rule, b.Rule))
+	})
+	slices.SortFunc(snap.Parameters, func(a, b catalog.ParameterDef) int { return cmp.Compare(a.Code, b.Code) })
+	for _, param := range snap.Parameters {
+		slices.Sort(param.Kinds)
+		slices.Sort(param.EnumValues)
+		for _, set := range param.ConditionSets {
+			slices.SortFunc(set.Items, func(a, b catalog.ConditionSetItem) int {
+				return cmp.Compare(a.Condition, b.Condition)
+			})
+		}
+	}
+	slices.SortFunc(snap.Attributes, func(a, b catalog.AttributeDef) int { return cmp.Compare(a.Code, b.Code) })
+	for _, attr := range snap.Attributes {
+		slices.Sort(attr.Kinds)
+		slices.Sort(attr.EnumValues)
+	}
+}
+
+// loadNames читает хранимые названия определений каталога (D14) в
+// каноническом порядке групп и языков.
+func loadNames(ctx context.Context, q queryer) ([]catalog.NameRow, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT entity, code, value, field, lang, text_value FROM catalog_names`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []catalog.NameRow
+	for rows.Next() {
+		var r catalog.NameRow
+		var entity string
+		if err := rows.Scan(&entity, &r.Code, &r.Value, &r.Field, &r.Lang, &r.Text); err != nil {
+			return nil, err
+		}
+		r.Entity = catalog.NameEntity(entity)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	catalog.SortNames(out)
+	return out, nil
 }
 
 // nullableStr — NULL-колонка TEXT в строку (NULL — «не задано» — "").
@@ -86,7 +165,7 @@ func nullableFloat(v sql.NullFloat64) *float64 {
 }
 
 func loadKinds(ctx context.Context, q queryer) ([]catalog.KindDef, error) {
-	rows, err := q.QueryContext(ctx, `SELECT code FROM kinds ORDER BY code`)
+	rows, err := q.QueryContext(ctx, `SELECT code FROM kinds`)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +183,7 @@ func loadKinds(ctx context.Context, q queryer) ([]catalog.KindDef, error) {
 
 func loadSystems(ctx context.Context, q queryer) ([]catalog.SystemDef, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT code FROM designation_systems ORDER BY code`)
+		`SELECT code FROM designation_systems`)
 	if err != nil {
 		return nil, err
 	}
@@ -122,8 +201,7 @@ func loadSystems(ctx context.Context, q queryer) ([]catalog.SystemDef, error) {
 
 func loadSystemKinds(ctx context.Context, q queryer) ([]catalog.SystemKindRef, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT system_code, kind_code FROM designation_system_kinds
-ORDER BY system_code, kind_code`)
+SELECT system_code, kind_code FROM designation_system_kinds`)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +218,7 @@ ORDER BY system_code, kind_code`)
 }
 
 func loadUnits(ctx context.Context, q queryer) ([]catalog.UnitDef, error) {
-	rows, err := q.QueryContext(ctx, `SELECT code FROM units ORDER BY code`)
+	rows, err := q.QueryContext(ctx, `SELECT code FROM units`)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +235,7 @@ func loadUnits(ctx context.Context, q queryer) ([]catalog.UnitDef, error) {
 }
 
 func loadCategories(ctx context.Context, q queryer) ([]catalog.CategoryDef, error) {
-	rows, err := q.QueryContext(ctx, `SELECT code FROM categories ORDER BY code`)
+	rows, err := q.QueryContext(ctx, `SELECT code FROM categories`)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +252,7 @@ func loadCategories(ctx context.Context, q queryer) ([]catalog.CategoryDef, erro
 }
 
 func loadSourceTypes(ctx context.Context, q queryer) ([]catalog.SourceTypeDef, error) {
-	rows, err := q.QueryContext(ctx, `SELECT code FROM source_types ORDER BY code`)
+	rows, err := q.QueryContext(ctx, `SELECT code FROM source_types`)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +270,7 @@ func loadSourceTypes(ctx context.Context, q queryer) ([]catalog.SourceTypeDef, e
 
 func loadConditions(ctx context.Context, q queryer) ([]catalog.ConditionDef, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT code, unit_code, allow_negative FROM conditions ORDER BY code`)
+SELECT code, unit_code, allow_negative FROM conditions`)
 	if err != nil {
 		return nil, err
 	}
@@ -214,8 +292,7 @@ SELECT code, unit_code, allow_negative FROM conditions ORDER BY code`)
 
 func loadGroups(ctx context.Context, q queryer) ([]catalog.GroupDef, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT code, section_name, sort_order FROM parameter_groups
-ORDER BY sort_order, code`)
+SELECT code, section_name, sort_order FROM parameter_groups`)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +310,7 @@ ORDER BY sort_order, code`)
 
 func loadRules(ctx context.Context, q queryer) ([]catalog.RuleDef, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT code FROM validation_rules ORDER BY code`)
+		`SELECT code FROM validation_rules`)
 	if err != nil {
 		return nil, err
 	}
@@ -251,8 +328,7 @@ func loadRules(ctx context.Context, q queryer) ([]catalog.RuleDef, error) {
 
 func loadKindRules(ctx context.Context, q queryer) ([]catalog.KindRuleRef, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT kind_code, validation_rule FROM kind_validation_rules
-ORDER BY kind_code, validation_rule`)
+SELECT kind_code, validation_rule FROM kind_validation_rules`)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +348,7 @@ func loadParameters(ctx context.Context, q queryer) ([]catalog.ParameterDef, err
 	rows, err := q.QueryContext(ctx, `
 SELECT code, group_code, unit_code, value_type,
        value_ceiling, allow_negative, validation_rule, priority, sort_order, is_active
-FROM parameters ORDER BY code`)
+FROM parameters`)
 	if err != nil {
 		return nil, err
 	}
@@ -338,8 +414,7 @@ FROM parameters ORDER BY code`)
 
 func loadParameterKinds(ctx context.Context, q queryer) (map[string][]domain.Kind, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT parameter_code, kind_code FROM parameter_kinds
-ORDER BY parameter_code, kind_code`)
+SELECT parameter_code, kind_code FROM parameter_kinds`)
 	if err != nil {
 		return nil, err
 	}
@@ -358,8 +433,7 @@ ORDER BY parameter_code, kind_code`)
 
 func loadParameterEnums(ctx context.Context, q queryer) (map[string][]string, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT parameter_code, value FROM parameter_enum_values
-ORDER BY parameter_code, value`)
+SELECT parameter_code, value FROM parameter_enum_values`)
 	if err != nil {
 		return nil, err
 	}
@@ -375,19 +449,18 @@ ORDER BY parameter_code, value`)
 	return out, rows.Err()
 }
 
-// loadConditionSets загружает наборы условий параметров с элементами;
-// возврат — по коду параметра, наборы и элементы упорядочены.
+// loadConditionSets читает наборы по возрастанию номера. Для каждого
+// параметра строки одного набора попадают в конец его списка подряд.
 func loadConditionSets(ctx context.Context, q queryer) (map[string][]catalog.ConditionSet, error) {
 	rows, err := q.QueryContext(ctx, `
 SELECT parameter_code, set_no, condition_code, mode, fixed_value
 FROM parameter_condition_set_items
-ORDER BY parameter_code, set_no, condition_code`)
+ORDER BY set_no`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make(map[string][]catalog.ConditionSet)
-	opened := make(map[string]map[int]bool)
 	for rows.Next() {
 		var code, condition, mode string
 		var setNo int
@@ -395,18 +468,15 @@ ORDER BY parameter_code, set_no, condition_code`)
 		if err := rows.Scan(&code, &setNo, &condition, &mode, &fixed); err != nil {
 			return nil, err
 		}
-		if !opened[code][setNo] {
-			if opened[code] == nil {
-				opened[code] = make(map[int]bool)
-			}
-			opened[code][setNo] = true
-			out[code] = append(out[code], catalog.ConditionSet{No: setNo})
+		sets := out[code]
+		if len(sets) == 0 || sets[len(sets)-1].No != setNo {
+			sets = append(sets, catalog.ConditionSet{No: setNo})
+			out[code] = sets
 		}
 		item := catalog.ConditionSetItem{Condition: condition, Mode: catalog.ConditionMode(mode)}
 		if f := nullableFloat(fixed); f != nil {
 			item.FixedValue = f
 		}
-		sets := out[code]
 		sets[len(sets)-1].Items = append(sets[len(sets)-1].Items, item)
 	}
 	return out, rows.Err()
@@ -416,7 +486,7 @@ func loadAttributeDefs(ctx context.Context, q queryer) ([]catalog.AttributeDef, 
 	rows, err := q.QueryContext(ctx, `
 SELECT code, "group", value_type, unit_code,
        validation_rule, sort_order, is_active
-FROM attributes ORDER BY code`)
+FROM attributes`)
 	if err != nil {
 		return nil, err
 	}
@@ -449,8 +519,7 @@ FROM attributes ORDER BY code`)
 	}
 
 	rows2, err := q.QueryContext(ctx, `
-SELECT attribute_code, kind_code FROM attribute_kinds
-ORDER BY attribute_code, kind_code`)
+SELECT attribute_code, kind_code FROM attribute_kinds`)
 	if err != nil {
 		return nil, err
 	}
@@ -471,8 +540,7 @@ ORDER BY attribute_code, kind_code`)
 	}
 
 	rows3, err := q.QueryContext(ctx, `
-SELECT attribute_code, value FROM attribute_enum_values
-ORDER BY attribute_code, value`)
+SELECT attribute_code, value FROM attribute_enum_values`)
 	if err != nil {
 		return nil, err
 	}

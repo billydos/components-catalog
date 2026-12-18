@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -98,6 +99,60 @@ func writeCatalogChunk(ctx context.Context, db *DB, n int) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// В en_US.utf8 PostgreSQL на glibc ставит fT перед IcMax. Порядок
+// кодов в снимке должен совпадать с порядком строк Go на обеих СУБД.
+func TestSnapshotCodeOrder(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			ctx := context.Background()
+			db := openSnapshotDB(t, dialect)
+			tx, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback() //nolint:errcheck — откат тестовой транзакции
+			in := catalog.Input{
+				Groups: []catalog.GroupDef{
+					{Code: "a", SectionName: "first", SortOrder: 1},
+					{Code: "Z", SectionName: "second", SortOrder: 1},
+				},
+				Parameters: []catalog.ParameterDef{
+					{Code: "fT", Group: "group0", ValueType: catalog.ValueExact},
+					{Code: "Icbo", Group: "group0", ValueType: catalog.ValueExact},
+					{Code: "IcMax", Group: "group0", ValueType: catalog.ValueExact},
+				},
+				Attributes: []catalog.AttributeDef{
+					{Code: "finish", Type: catalog.AttrEnum, EnumValues: []string{"a", "Z", "B"}},
+				},
+			}
+			if err := tx.WriteCatalog(ctx, in); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := tx.LoadSnapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var params, groups []string
+			for _, p := range snap.Parameters {
+				params = append(params, p.Code)
+			}
+			for _, g := range snap.Groups {
+				groups = append(groups, g.Code)
+			}
+			if !slices.Equal(params, []string{"IcMax", "Icbo", "fT", "param0"}) {
+				t.Errorf("порядок параметров: %v", params)
+			}
+			if !slices.Equal(groups, []string{"group0", "Z", "a"}) {
+				t.Errorf("порядок групп: %v", groups)
+			}
+			attr, ok := snap.Attribute("finish")
+			if !ok || !slices.Equal(attr.EnumValues, []string{"B", "Z", "a"}) {
+				t.Errorf("порядок enum-значений: %+v", attr)
+			}
+		})
+	}
 }
 
 func snapshotConditionCodes(snap *catalog.Snapshot) map[string]bool {

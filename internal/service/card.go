@@ -353,7 +353,8 @@ func assembleCard(snap *catalog.Snapshot, dev *storage.DeviceRow,
 }
 
 // cardAttributes — значения атрибутов (записи либо исполнения) в порядке
-// каталога; форма значения — по типу атрибута (text_list — список строк).
+// каталога; форма значения — по типу атрибута (text_list и ltext_list —
+// список строк; варианты локализуемого атрибута по языкам — Localized).
 func cardAttributes(snap *catalog.Snapshot, rows []storage.AttrRow) []CardAttribute {
 	if len(rows) == 0 {
 		return nil
@@ -368,15 +369,71 @@ func cardAttributes(snap *catalog.Snapshot, rows []storage.AttrRow) []CardAttrib
 		if !ok {
 			continue
 		}
-		ca := CardAttribute{Code: def.Code, Num: row.Num, Bool: row.Bool}
-		if def.Type == catalog.AttrTextList {
-			ca.Texts = row.Texts
-		} else {
-			ca.Text = row.Text
-		}
-		out = append(out, ca)
+		out = append(out, cardAttribute(def.Type, row))
 	}
 	return out
+}
+
+func cardAttribute(attrType catalog.AttrType, row storage.AttrRow) CardAttribute {
+	ca := CardAttribute{Code: row.Attribute, Num: row.Num, Bool: row.Bool, Localized: localizedOf(row, attrType)}
+	if attrType.List() {
+		ca.Texts = row.Texts
+	} else {
+		ca.Text = row.Text
+	}
+	return ca
+}
+
+// localizedOf — варианты строки хранилища по языкам в варианты значения
+// атрибута каталога (nil — значение без объявленного языка). Форма варианта —
+// по типу: ltext — Text, ltext_list — Texts (как у провалидированного входа:
+// сравнение состояний Skipped канонично).
+func localizedOf(a storage.AttrRow, attrType catalog.AttrType) []catalog.LocalizedText {
+	if len(a.Localized) == 0 {
+		return nil
+	}
+	out := make([]catalog.LocalizedText, 0, len(a.Localized))
+	for _, v := range a.Localized {
+		switch attrType {
+		case catalog.AttrLText:
+			out = append(out, catalog.LocalizedText{Lang: v.Lang, Text: v.Text})
+		case catalog.AttrLTextList:
+			out = append(out, catalog.LocalizedText{Lang: v.Lang, Texts: v.Texts})
+		default:
+			out = append(out, catalog.LocalizedText{Lang: v.Lang, Text: v.Text, Texts: v.Texts})
+		}
+	}
+	return out
+}
+
+// localizedRows — варианты значения атрибута по языкам в строки
+// хранилища (запись значения).
+func localizedRows(loc []catalog.LocalizedText) []storage.LocalizedRow {
+	if len(loc) == 0 {
+		return nil
+	}
+	out := make([]storage.LocalizedRow, 0, len(loc))
+	for _, v := range loc {
+		out = append(out, storage.LocalizedRow{Lang: v.Lang, Text: v.Text, Texts: v.Texts})
+	}
+	return out
+}
+
+// attrValueOf — строка хранилища в значение атрибута: форма — по типу
+// атрибута каталога (text_list и ltext_list — список строк группы, прочие
+// — скаляр первой строки); варианты по языкам — Localized.
+func attrValueOf(snap *catalog.Snapshot, a storage.AttrRow) catalog.AttributeValue {
+	def, known := snap.Attribute(a.Attribute)
+	av := catalog.AttributeValue{Attribute: a.Attribute, Num: a.Num, Bool: a.Bool}
+	if known {
+		av.Localized = localizedOf(a, def.Type)
+		if def.Type.List() {
+			av.Texts = a.Texts
+			return av
+		}
+	}
+	av.Text = a.Text
+	return av
 }
 
 // variantKey — ключ предгруппировки значений: данные типа в целом

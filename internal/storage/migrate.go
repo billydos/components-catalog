@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/billydos/components-catalog/internal/domain"
+	"github.com/billydos/components-catalog/seed"
 )
 
 // Механизм миграций схемы — только вперёд от базовой версии
@@ -53,6 +54,178 @@ var migrations = []Migration{
 		Data: func(ctx context.Context, tx *Tx) error {
 			return tx.BumpCatalogRevision(ctx)
 		}},
+
+	// Версия 17 — хранимые названия определений каталога (D14, D15):
+	// таблица catalog_names, строка на язык. Шаг аддитивный, без
+	// доработки данных: названия приходят сидированием свежей базы
+	// (с версии 19 — названия всего сида) и шагом 19 для существующих баз.
+	// BumpCatalogRevision обязателен: меняется состав чтения снимка.
+	{To: 17, Desc: "каталог: таблица catalog_names (названия по языкам)",
+		DDL: []string{
+			ddlCatalogNamesV17,
+		},
+		Data: func(ctx context.Context, tx *Tx) error {
+			return tx.BumpCatalogRevision(ctx)
+		}},
+
+	// Версия 18 — язык в ключе строк значений атрибутов (D14): таблицы
+	// device_attribute_values и device_variant_attribute_values
+	// пересоздаются с колонкой lang в PK (смена PK иначе недоступна):
+	// create new → INSERT … SELECT с пустым lang → DROP старой → RENAME.
+	// Существующие значения — без объявленного языка (простая строка файла
+	// наполнения), карточки и экспорт не меняются. BumpDataRevision
+	// обязателен: меняется состав строк карточных данных (план 09 §6).
+	{To: 18, Desc: "атрибуты: колонка lang в ключе значений (варианты по языкам)",
+		DDL: []string{
+			ddlAttributeValuesRebuildV18,
+			ddlVariantAttributeValuesRebuildV18,
+		},
+		Data: func(ctx context.Context, tx *Tx) error {
+			for _, rt := range []rebuildTable{
+				{table: tableAttributeValues, owner: "device_id", indexes: ddlAttributeValueIndexesV18},
+				{table: tableVariantAttributeValues, owner: "variant_id", indexes: ddlVariantAttributeValueIndexesV18},
+			} {
+				if err := tx.rebuildAttributeValues(ctx, rt); err != nil {
+					return err
+				}
+			}
+			return tx.BumpDataRevision(ctx)
+		}},
+
+	// Версия 19 — названия стартового каталога переходят в данные (D15):
+	// бандлы internal/i18n названий каталога больше не содержат, поэтому
+	// существующая база получает названия сида этим шагом — для своих
+	// кодов каталога, только отсутствующие группы; локализуемые атрибуты
+	// сида получают типы ltext/ltext_list. DDL не меняет. Шаг читает сид
+	// модуля (migrate_seed.go) — единственный шаг с набором данных вне
+	// собственного текста. BumpCatalogRevision обязателен: меняется
+	// снимок каталога.
+	{To: 19, Desc: "каталог: названия сида и типы ltext — в данные",
+		Data: func(ctx context.Context, tx *Tx) error {
+			if err := seedCatalog(ctx, tx, seed.Catalog()); err != nil {
+				return err
+			}
+			return tx.BumpCatalogRevision(ctx)
+		}},
+}
+
+// Замороженный DDL шагов 17 и 18 — дословные копии определений на момент
+// выпуска шагов (план 09, RB-5: содержимое шага неизменяемо). Живой
+// ddlStatements дальше эволюционирует независимо: общих констант с ним
+// шаги не имеют, правка живого DDL не переписывает историю.
+
+const ddlCatalogNamesV17 = `CREATE TABLE IF NOT EXISTS catalog_names (
+    entity     TEXT NOT NULL,
+    code       TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    field      TEXT NOT NULL,
+    lang       TEXT NOT NULL,
+    text_value TEXT NOT NULL,
+    PRIMARY KEY (entity, code, value, field, lang)
+)`
+
+// rebuildSuffix — суффикс временной таблицы шага пересоздания значений
+// атрибутов.
+const rebuildSuffix = "_rebuild"
+
+const ddlAttributeValuesRebuildV18 = `CREATE TABLE IF NOT EXISTS device_attribute_values_rebuild (
+    device_id      INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    attribute_code TEXT NOT NULL REFERENCES attributes(code),
+    lang           TEXT NOT NULL,
+    text_value     TEXT NULL,
+    num_value      REAL NULL,
+    bool_value     INTEGER NULL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (device_id, attribute_code, lang, sort_order),
+    CHECK (bool_value IS NULL OR bool_value IN (0, 1))
+)`
+
+const ddlVariantAttributeValuesRebuildV18 = `CREATE TABLE IF NOT EXISTS device_variant_attribute_values_rebuild (
+    variant_id     INTEGER NOT NULL REFERENCES device_variants(id) ON DELETE CASCADE,
+    attribute_code TEXT NOT NULL REFERENCES attributes(code),
+    lang           TEXT NOT NULL,
+    text_value     TEXT NULL,
+    num_value      REAL NULL,
+    bool_value     INTEGER NULL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (variant_id, attribute_code, lang, sort_order),
+    CHECK (bool_value IS NULL OR bool_value IN (0, 1))
+)`
+
+var ddlAttributeValueIndexesV18 = []string{
+	`CREATE INDEX IF NOT EXISTS idx_dav_attr_text ON device_attribute_values(attribute_code, text_value)`,
+	`CREATE INDEX IF NOT EXISTS idx_dav_attr_num ON device_attribute_values(attribute_code, num_value)`,
+}
+
+var ddlVariantAttributeValueIndexesV18 = []string{
+	`CREATE INDEX IF NOT EXISTS idx_dvav_attr_text ON device_variant_attribute_values(attribute_code, text_value)`,
+	`CREATE INDEX IF NOT EXISTS idx_dvav_attr_num ON device_variant_attribute_values(attribute_code, num_value)`,
+}
+
+// rebuildTable — параметры пересоздания одной таблицы значений шага 18.
+type rebuildTable struct {
+	table   string   // итоговое имя; временная таблица — с суффиксом rebuildSuffix
+	owner   string   // колонка владельца строк: device_id либо variant_id
+	indexes []string // индексы фильтра атрибутов (создаются заново после RENAME)
+}
+
+// rebuildAttributeValues — пересоздание таблицы значений атрибутов с
+// колонкой lang в PK (шаг 18): строки переносятся с пустым lang (значение
+// без объявленного языка), старая таблица удаляется, временная
+// переименовывается, индексы фильтра атрибутов создаются заново (ушли
+// вместе со старой таблицей). Переносимо для обоих диалектов: внешние
+// ключи на sqlite отключены PreMigrate, у postgres ссылок на таблицу нет.
+func (tx *Tx) rebuildAttributeValues(ctx context.Context, rt rebuildTable) error {
+	newTable := rt.table + rebuildSuffix
+	exec := func(q string) error {
+		_, err := tx.exec(ctx, q, nil)
+		return err
+	}
+	if err := exec(`
+INSERT INTO ` + newTable + `(` + rt.owner + `, attribute_code, lang, text_value, num_value, bool_value, sort_order)
+SELECT ` + rt.owner + `, attribute_code, '', text_value, num_value, bool_value, sort_order
+FROM ` + rt.table); err != nil {
+		return err
+	}
+	if err := exec(`DROP TABLE ` + rt.table); err != nil {
+		return err
+	}
+	if err := exec(`ALTER TABLE ` + newTable + ` RENAME TO ` + rt.table); err != nil {
+		return err
+	}
+	for _, stmt := range rt.indexes {
+		if _, err := tx.exec(ctx, tx.dialect.RewriteDDL(stmt), nil); err != nil {
+			return err
+		}
+	}
+	if _, ok := tx.dialect.(postgresDialect); ok {
+		return tx.renameRebuildConstraints(ctx, rt)
+	}
+	return nil
+}
+
+// renameRebuildConstraints — postgres: имена ограничений построены по имени
+// временной таблицы (PK, FK владельца и атрибута, CHECK по колонке
+// bool_value) — возвращаются к именам свежей базы (мигрированная ≡
+// свежая вплоть до имён). Переименуется только существующее ограничение.
+func (tx *Tx) renameRebuildConstraints(ctx context.Context, rt rebuildTable) error {
+	temp := rt.table + rebuildSuffix
+	for _, suffix := range []string{"_pkey", "_" + rt.owner + "_fkey", "_attribute_code_fkey", "_bool_value_check"} {
+		var exists int
+		if err := tx.queryRow(ctx,
+			`SELECT 1 FROM pg_constraint WHERE conname = @name LIMIT 1`,
+			map[string]any{"name": temp + suffix}).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		if _, err := tx.exec(ctx,
+			`ALTER TABLE `+rt.table+` RENAME CONSTRAINT `+temp+suffix+` TO `+rt.table+suffix, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MigrationInfo — шаг реестра для планов и отчётов: тела шага (DDL,

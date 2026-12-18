@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/billydos/components-catalog/internal/catalog"
@@ -35,53 +37,89 @@ func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error
 // не пишет и ревизию не двигает (идемпотентность, как Skipped у записей
 // и определений источников). Вердикт «нет изменений» перепроверяется
 // свежей ревизией: параллельный писатель между чтением снимка и решением
-// не даёт устаревшего пропуска (единственный контролируемый ретрай —
-// по образцу записей устройств).
+// не даёт устаревшего пропуска. При конфликте ревизий повторяем слияние
+// с исходным входом. Правило импорта (D14, D15): при создании кода
+// и замене названия требуется name.en (CheckImportNames). Полноту
+// названий при сидировании проверяет тест.
 func (s *CatalogService) Import(ctx context.Context, in catalog.Input) (bool, error) {
-	for attempt := 0; ; attempt++ {
+	return s.importCatalog(ctx, in, catalogImportFill)
+}
+
+// catalogImportMode — режим импорта каталога: применяется ли правило
+// названий.
+type catalogImportMode int
+
+const (
+	// catalogImportFill — импорт файла наполнения: проверяем name.en.
+	catalogImportFill catalogImportMode = iota
+	// catalogImportSeed — сидирование пустой базы: правило названий не
+	// действует (сид несёт названия всех своих кодов).
+	catalogImportSeed
+)
+
+// importCatalog — общий путь импорта каталога (режимы — catalogImportMode).
+func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mode catalogImportMode) (bool, error) {
+	for {
 		cur, err := s.app.cache.Snapshot(ctx)
 		if err != nil {
 			return false, err
 		}
-		// Записываются те же строки, что валидировались: незаданные sort_order
-		// и градации priority доопределяются из снимка до ApplyCatalog.
-		filled := catalog.FillDefaults(cur, in)
-		out, problems := catalog.ApplyCatalog(cur, filled)
+		if mode == catalogImportSeed && len(cur.Kinds) != 0 {
+			return false, nil
+		}
+		// Проверяем исходный вход до добавления пустых групп для удаления
+		// названий выбывших enum-значений.
+		out, problems := catalog.ApplyCatalog(cur, in)
 		if len(problems) > 0 {
 			return false, problems[0].Err()
+		}
+		// Правило названий — после метасхемы: структурно негодный вход
+		// отвергается со своими нарушениями.
+		if mode == catalogImportFill {
+			if problems := catalog.CheckImportNames(cur, in); len(problems) > 0 {
+				return false, problems[0].Err()
+			}
 		}
 		if catalog.RowsEqual(cur, out) {
 			rev, err := s.app.db.CatalogRevision(ctx)
 			if err != nil {
 				return false, err
 			}
-			if rev != cur.Revision && attempt == 0 {
-				// Снимок обновляется после перечитывания ревизии: каталог
-				// писал конкурент — решение пересчитывается по свежему
-				// состоянию. Повторный дрейф — гонка ничтожного окна,
-				// вердикт принимается.
-				s.app.cache.Invalidate()
-				continue
+			if rev == cur.Revision {
+				return false, nil
 			}
-			return false, nil
+			continue
 		}
-		tx, err := s.app.db.Begin(ctx)
+		changed, err := s.writeCatalog(ctx, cur.Revision, catalog.FillDefaults(cur, in))
 		if err != nil {
 			return false, err
 		}
-		defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
-		if err := tx.WriteCatalog(ctx, filled); err != nil {
-			return false, err
-		}
-		if err := tx.BumpCatalogRevision(ctx); err != nil {
-			return false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return false, err
-		}
 		s.app.cache.Invalidate()
-		return true, nil
+		if changed {
+			return true, nil
+		}
 	}
+}
+
+// writeCatalog проверяет ревизию первым оператором транзакции. При конфликте
+// освобождает соединение до повторного чтения снимка (важно для SQLite).
+func (s *CatalogService) writeCatalog(ctx context.Context, revision int64, filled catalog.Input) (bool, error) {
+	tx, err := s.app.db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+	ok, err := tx.TryBumpCatalogRevision(ctx, revision)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := tx.WriteCatalog(ctx, filled); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Search выполняет поиск: подстрока обозначения, фильтр по набору id
@@ -94,15 +132,22 @@ func (s *CatalogService) Import(ctx context.Context, in catalog.Input) (bool, er
 // в пределах одного исполнения
 // (docs/plan/04-module-functionality.md §1.1).
 func (s *DeviceService) Search(ctx context.Context, q SearchQuery) (SearchPage, error) {
-	snap, err := s.app.cache.Snapshot(ctx)
+	view, err := s.app.ReadView(ctx)
 	if err != nil {
 		return SearchPage{}, err
 	}
+	defer view.Close()
+	return view.Search(ctx, q)
+}
+
+// Search читает страницу, поля и колонки значений по одному снимку базы.
+func (rv *ReadView) Search(ctx context.Context, q SearchQuery) (SearchPage, error) {
+	snap := rv.Snapshot
 	req, err := buildSearchRequest(snap, q)
 	if err != nil {
 		return SearchPage{}, err
 	}
-	rows, total, err := s.app.db.Search(ctx, req)
+	rows, total, err := rv.tx.Search(ctx, req)
 	if err != nil {
 		return SearchPage{}, err
 	}
@@ -129,7 +174,7 @@ func (s *DeviceService) Search(ctx context.Context, q SearchQuery) (SearchPage, 
 		page.Items = append(page.Items, item)
 	}
 	if len(q.Values) > 0 && len(page.Items) > 0 {
-		if err := s.attachSearchValues(ctx, snap, q.Values, page.Items); err != nil {
+		if err := rv.attachSearchValues(ctx, q.Values, page.Items); err != nil {
 			return SearchPage{}, err
 		}
 	}
@@ -138,11 +183,8 @@ func (s *DeviceService) Search(ctx context.Context, q SearchQuery) (SearchPage, 
 
 // attachSearchValues — пакетная проекция колонок значений в строки
 // страницы: одним чтением по id страницы × запрошенные коды (без сборки
-// карточек целиком — N+1 внутри модуля не возникает), в транзакции чтения
-// (снимок един для чтений значений и атрибутов проекции; сама страница
-// ищется db.Search вне её — как у карточек, конкурентная запись меняет
-// данные между поиском и проекцией не атомарно).
-func (s *DeviceService) attachSearchValues(ctx context.Context, snap *catalog.Snapshot,
+// карточек целиком) в транзакции страницы.
+func (rv *ReadView) attachSearchValues(ctx context.Context,
 	cols []ValueColumn, items []SearchItem) error {
 	ids := make([]int64, len(items))
 	for i := range items {
@@ -157,11 +199,8 @@ func (s *DeviceService) attachSearchValues(ctx context.Context, snap *catalog.Sn
 			paramCodes = append(paramCodes, col.Code)
 		}
 	}
-	tx, err := s.app.db.BeginReadOnly(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck — откат транзакции чтения
+	tx := rv.tx
+	var err error
 	var values map[int64][]storage.ValueRow
 	if len(paramCodes) > 0 {
 		if values, err = tx.LoadValuesByIDsCodes(ctx, ids, paramCodes); err != nil {
@@ -198,7 +237,7 @@ func (s *DeviceService) attachSearchValues(ctx context.Context, snap *catalog.Sn
 		}
 	}
 	for i := range items {
-		items[i].Values = projectSearchValues(snap, cols, values[items[i].ID],
+		items[i].Values = projectSearchValues(rv.Snapshot, cols, values[items[i].ID],
 			attrs[items[i].ID], variantAttrsByDevice[items[i].ID])
 	}
 	return nil
@@ -317,22 +356,28 @@ func cardValueOf(def *catalog.ParameterDef, vr storage.ValueRow) CardValue {
 // значения исполнений одной строкой через «; » в порядке исполнений;
 // text_list — заметки одной строкой через «; »; int/number — агрегат
 // границ MIN/MAX по исполнениям; логические отвергаются валидацией
-// запроса); name/unit — из определения.
+// запроса); name/unit — из определения. Локализуемые (ltext, ltext_list,
+// D14): варианты по языкам — значение на язык (Localized; элементы
+// списков и значения исполнений — через «; »), текст без объявленного
+// языка — в Text; выбор варианта по локали — транспорт.
 func attrSearchValue(col ValueColumn, snap *catalog.Snapshot, attrs, variantAttrs []storage.AttrRow) (SearchValue, bool) {
 	def, ok := snap.Attribute(col.Code)
 	if !ok {
 		return SearchValue{}, false
 	}
-	for _, a := range attrs {
-		if a.Attribute != col.Code {
-			continue
-		}
-		return attrRowSearchValue(col, def, a), true
-	}
 	var rows []storage.AttrRow
-	for _, a := range variantAttrs {
+	recordLevel := false
+	for _, a := range attrs {
 		if a.Attribute == col.Code {
-			rows = append(rows, a)
+			rows, recordLevel = []storage.AttrRow{a}, true
+			break
+		}
+	}
+	if !recordLevel {
+		for _, a := range variantAttrs {
+			if a.Attribute == col.Code {
+				rows = append(rows, a)
+			}
 		}
 	}
 	if len(rows) == 0 {
@@ -340,6 +385,13 @@ func attrSearchValue(col ValueColumn, snap *catalog.Snapshot, attrs, variantAttr
 	}
 	if def.Type == catalog.AttrInt || def.Type == catalog.AttrNumber {
 		v := CardValue{Parameter: col.Code, Unit: def.Unit}
+		if recordLevel {
+			v.Exact = rows[0].Num
+			if v.Exact == nil {
+				return SearchValue{}, false // численного значения нет — элемента нет
+			}
+			return SearchValue{Column: col, Value: v}, true
+		}
 		for _, r := range rows {
 			if r.Num != nil {
 				if v.Min == nil || *r.Num < *v.Min {
@@ -355,41 +407,56 @@ func attrSearchValue(col ValueColumn, snap *catalog.Snapshot, attrs, variantAttr
 		}
 		return SearchValue{Column: col, Value: v}, true
 	}
-	// Текстовые/enum/text_list: различные значения исполнений — одной
-	// строкой (у text_list каждый вариант уже одной строкой через «; »).
+	v := CardValue{Parameter: col.Code, Unit: def.Unit}
+	var plain []string
 	seen := make(map[string]bool, len(rows))
-	var parts []string
+	langSeen := make(map[string]map[string]bool)
+	langParts := make(map[string][]string)
 	for _, r := range rows {
+		for _, lv := range r.Localized {
+			if langSeen[lv.Lang] == nil {
+				langSeen[lv.Lang] = make(map[string]bool, len(lv.Texts))
+			}
+			for _, s := range lv.Texts {
+				if !langSeen[lv.Lang][s] {
+					langSeen[lv.Lang][s] = true
+					langParts[lv.Lang] = append(langParts[lv.Lang], s)
+				}
+			}
+		}
 		texts := r.Texts
-		if def.Type != catalog.AttrTextList && r.Text != nil {
+		if !def.Type.List() && r.Text != nil {
 			texts = []string{*r.Text}
 		}
 		for _, s := range texts {
 			if !seen[s] {
 				seen[s] = true
-				parts = append(parts, s)
+				plain = append(plain, s)
 			}
 		}
 	}
-	if len(parts) == 0 {
+	if len(langParts) > 0 {
+		v.Localized = make([]catalog.LocalizedText, 0, len(langParts))
+		for _, lang := range slices.Sorted(maps.Keys(langParts)) {
+			joined := strings.Join(langParts[lang], "; ")
+			v.Localized = append(v.Localized, catalog.LocalizedText{Lang: lang, Text: &joined})
+		}
+	}
+	if len(plain) > 0 {
+		joined := strings.Join(plain, "; ")
+		v.Text = &joined
+	}
+	if v.Text == nil && v.Localized == nil {
 		return SearchValue{}, false // текстов нет — элемента нет
 	}
-	joined := strings.Join(parts, "; ")
-	return SearchValue{Column: col, Value: CardValue{
-		Parameter: col.Code, Unit: def.Unit, Text: &joined,
-	}}, true
-}
-
-// attrRowSearchValue — значение одной строки атрибута записи для колонки.
-func attrRowSearchValue(col ValueColumn, def *catalog.AttributeDef, a storage.AttrRow) SearchValue {
-	v := CardValue{Parameter: col.Code, Unit: def.Unit, Exact: a.Num}
-	if def.Type == catalog.AttrTextList {
-		joined := strings.Join(a.Texts, "; ")
-		v.Text = &joined
-	} else {
-		v.Text = a.Text
+	result := SearchValue{Column: col, Value: v}
+	if len(rows) > 1 && def.Type.Localizable() {
+		result.VariantAttributes = make([]CardAttribute, 0, len(rows))
+		for _, row := range rows {
+			result.VariantAttributes = append(result.VariantAttributes, cardAttribute(def.Type, row))
+		}
 	}
-	return SearchValue{Column: col, Value: v}
+	return result, true
 }
 
 // ValidateSearch проверяет поисковый запрос по каталогу (класс, система,
@@ -402,6 +469,12 @@ func (s *DeviceService) ValidateSearch(ctx context.Context, q SearchQuery) error
 		return err
 	}
 	_, err = buildSearchRequest(snap, q)
+	return err
+}
+
+// ValidateSearch проверяет фильтры по каталогу текущей транзакции до проверки ETag.
+func (rv *ReadView) ValidateSearch(q SearchQuery) error {
+	_, err := buildSearchRequest(rv.Snapshot, q)
 	return err
 }
 
@@ -492,7 +565,9 @@ func buildSearchRequest(snap *catalog.Snapshot, q SearchQuery) (storage.SearchRe
 			return req, err
 		}
 		switch def.Type {
-		case catalog.AttrText, catalog.AttrTextList, catalog.AttrEnum:
+		case catalog.AttrText, catalog.AttrTextList, catalog.AttrLText, catalog.AttrLTextList, catalog.AttrEnum:
+			// Локализуемые (ltext, ltext_list) фильтруются текстом любого
+			// языка (D14): хранилище сравнивает text_value всех строк кода.
 			if a.HasNum {
 				return req, domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcFilterAttrText, a.Attribute)
 			}

@@ -43,6 +43,7 @@ var catalogTables = []string{
 	"source_persons",
 	"sources",
 	"source_types",
+	"catalog_names",
 	"device_manufacturers",
 	"manufacturers",
 	"parameter_value_conditions",

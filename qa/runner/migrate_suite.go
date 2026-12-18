@@ -138,6 +138,19 @@ func migrateSuite(ctx context.Context, r *report, ctl, srv, root, tmp string, l 
 		res.code == 0 && strings.Contains(res.output, "(gost)"),
 		envDetails(res, 10)...)
 
+	// Названия каталога после миграции — данные (D15): шаг 19 переносит
+	// названия сида в мигрированную базу (на пустом каталоге их вносит
+	// сидирование при открытии); карточка и справка печатают их.
+	res = c.run(ctx, "info", "КТ315Б", "--lang", "ru")
+	r.check("migrate/info-names", "info --lang ru: названия каталога мигрированной базы",
+		res.code == 0 && strings.Contains(res.output, "структура ("),
+		envDetails(res, 10)...)
+	res = c.run(ctx, "catalog", "list", "--lang", "ru")
+	r.check("migrate/catalog-names", "catalog list --lang ru: названия класса и параметра",
+		res.code == 0 && strings.Contains(res.output, "транзисторы") &&
+			strings.Contains(res.output, "статический коэффициент передачи тока h21э"),
+		envDetails(res, 10)...)
+
 	// REST-смоук против той же мигрированной базы (план 09 §9): хост
 	// поднимается на dbArgs фазы, пара запросов контракта.
 	if h, ok := startAPISrv(ctx, r, srv, tmp, "restsrv-migrate-"+l.name+".log", dbArgs); ok {

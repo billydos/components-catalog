@@ -85,28 +85,27 @@ type ParameterValueFreq struct {
 // ParameterStats собирает фасетные агрегаты класса: границы и частоты —
 // по фактическим данным записей класса (тип в целом и исполнения — как
 // у фильтров поиска), отбор и разбивка по типу значения — по каталогу;
-// порядок параметров — снимок каталога (алфавит кодов, как /catalog),
-// значения — по убыванию частоты, затем по тексту. Параметры без данных
-// в классе в результат не входят. Класс обязан существовать в каталоге
+// порядок параметров — по коду, как в /catalog, значения — по убыванию
+// частоты, затем по тексту. Коды и тексты сравниваются побайтово.
+// Параметры без данных в классе в результат не входят.
+// Класс обязан существовать в каталоге
 // (неизвестный — ошибка валидации).
 func (s *DeviceService) ParameterStats(ctx context.Context, kind domain.Kind) (ParameterStats, error) {
-	snap, err := s.app.cache.Snapshot(ctx)
+	view, err := s.app.ReadView(ctx)
 	if err != nil {
 		return ParameterStats{}, err
 	}
+	defer view.Close()
+	return view.ParameterStats(ctx, kind)
+}
+
+// ParameterStats вычисляет агрегаты по данным и определениям одного снимка.
+func (rv *ReadView) ParameterStats(ctx context.Context, kind domain.Kind) (ParameterStats, error) {
+	snap := rv.Snapshot
 	if _, ok := snap.Kind(kind); !ok {
-		return ParameterStats{}, domain.NewErrorf(domain.CodeValidationFailed,
-			domain.MsgKindUnknown, string(kind))
+		return ParameterStats{}, domain.NewErrorf(domain.CodeValidationFailed, domain.MsgKindUnknown, string(kind))
 	}
-	tx, err := s.app.db.BeginReadOnly(ctx)
-	if err != nil {
-		return ParameterStats{}, err
-	}
-	defer tx.Rollback() //nolint:errcheck — откат транзакции чтения
-	_, dataRev, err := tx.Revisions(ctx)
-	if err != nil {
-		return ParameterStats{}, err
-	}
+	tx := rv.tx
 	bounds, err := tx.ParameterBounds(ctx, kind)
 	if err != nil {
 		return ParameterStats{}, err
@@ -115,7 +114,7 @@ func (s *DeviceService) ParameterStats(ctx context.Context, kind domain.Kind) (P
 	if err != nil {
 		return ParameterStats{}, err
 	}
-	out := ParameterStats{Kind: kind, DataRevision: dataRev}
+	out := ParameterStats{Kind: kind, DataRevision: rv.DataRevision}
 	for i := range snap.Parameters {
 		p := &snap.Parameters[i]
 		// Неприменимый к классу параметр не показывается, даже если его

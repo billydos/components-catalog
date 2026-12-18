@@ -30,13 +30,31 @@ info:
 
     Localization. The module's database is language-neutral: the code
     fields of responses (`kind`, `system`, `unit`, `parameter`,
-    `attribute`, `section`) are always canonical. Display fields
-    (`name`, `kind_name`, `system_name`, descriptions, unit names and
-    symbols in `/catalog`) are filled from the module's bundles in
-    the request language. The language is determined by the
+    `attribute`, `section`) are always canonical. Display fields are
+    filled in the request language. The language is determined by the
     `Accept-Language` header (q-values, base subtag). Supported
     languages are `en` and `ru`. The default, and the fallback for
     unsupported languages, is `en`.
+
+    Names of catalog objects (`name`, `kind_name`, `system_name`,
+    descriptions, unit names and symbols in `/catalog`) and the names
+    of the `material`, `subclass`, `adjustment`, and `category`
+    dictionary values are catalog data stored in the database, one row
+    per language. A name arrives with the module's starter catalog or
+    with fill data. A name is resolved in the following order: a stored
+    name in the request language, a stored English name, and the code
+    itself. Interface strings come from the module's message catalog.
+
+    Reading texts of attributes of the types `ltext` and `ltext_list`
+    may have several language variants. A response returns one
+    variant: the request language, then `en`, then the first available
+    language. The `lang` field carries the language of the returned
+    text, and `text_langs` carries all the variants. Notation and
+    identifier texts are not localized: attribute types `text` and
+    `text_list`, variant labels, notes of links, and parameter values.
+
+    Search, per-kind statistics, and the source list use one database
+    snapshot for the response data, localized names, and ETag revisions.
 
     Sections of the record body (`attributes`, group sections,
     `manufacturers`, `variants`, `analogs`, `synonyms`, `sources`)
@@ -104,6 +122,16 @@ paths:
         table columns. Display strings (`name`, descriptions, unit
         names and symbols) are filled per the request locale.
 
+        The API compares definition codes and enum values by their UTF-8
+        bytes, regardless of the database locale. Groups are sorted by
+        `sort_order`, then by code.
+
+        The attribute `type` may be `ltext` or `ltext_list`: a reading
+        text with language variants. Parameter and attribute
+        definitions with enum values carry an optional `value_names`
+        object (“enum value → name”) filled per the request locale. It
+        contains only the values that have a name.
+
         The `ETag` is derived from `catalog_revision` and the
         representation locale: different locales yield different
         `ETag`s (RFC 9110). The snapshot is cached until the catalog
@@ -163,8 +191,9 @@ paths:
         parameters that still have data left after the catalog changed
         their applicability.
 
-        The parameter order is alphabetical by code, as in `/catalog`.
-        The values are ordered by descending frequency, then by text.
+        Parameters follow the same bytewise code order as in `/catalog`.
+        Values appear in descending order of frequency. Equal frequencies
+        are resolved by comparing the UTF-8 bytes of the values.
 
         The facet representation is cacheable. The `ETag` is derived
         from `catalog_revision` (parameter applicability),
@@ -283,10 +312,11 @@ paths:
         pagination. The response is a list of records with the
         designation, kind, system, and key fields.
 
-        The `ETag` is derived from `data_revision`, the canonical
-        query string, and the representation locale: different
-        filters, sorts, or locales yield different `ETag`s
-        (RFC 9110).
+        The `ETag` is derived from `catalog_revision`, `data_revision`,
+        the canonical query string, and the representation locale:
+        different filters, sorts, or locales yield different `ETag`s
+        (RFC 9110). The rows carry names of catalog objects, stored
+        ones included, so a catalog change yields a new `ETag`.
 
         Repeating any query parameter fails with `400`
         `validation_failed`. The exceptions are the intentionally
@@ -310,7 +340,10 @@ paths:
           canonicalized as a designation;
         - the dictionary fields (`material`, `subclass`,
           `adjustment`, `category`) accept a stable dictionary code or
-          a localized display name. The value is canonicalized.
+          a display name stored in the catalog data, in any language.
+          An exact code takes precedence. If the name matches several
+          codes across languages, the request fails with `400`
+          `validation_failed`. The message lists the matching codes.
           The dictionary fields are repeatable: each value is
           canonicalized separately, the set has OR semantics, and a
           duplicate canonical code fails with `400`
@@ -328,8 +361,11 @@ paths:
           by the `fields` section;
         - `attr.<code>=<value>` — an attribute filter: text or number
           per the attribute type. Boolean attributes cannot be
-          filtered. A text filter on a `text_list` attribute compares
-          against any element of the list;
+          filtered. Text filters preserve leading zeros, so
+          `attr.package=0603` and `attr.package=603` are distinct.
+          A text filter on a `text_list` attribute compares
+          against any element of the list. A text filter on an `ltext`
+          or `ltext_list` attribute matches the text in any language;
         - numeric parameter bounds: `par.<code>.min=`,
           `par.<code>.max=`, `par.<code>.exact=`;
         - text or enum: `par.<code>.text=` or `par.<code>=<text>`.
@@ -393,6 +429,23 @@ paths:
             applicable to the queried kind yields `400`
             `parameter_not_applicable`/`attribute_not_applicable`, as
             with filters.
+
+            For a column of a localizable attribute (`ltext`,
+            `ltext_list`), `text` holds the language variant selected
+            by the request locale: the request language, then `en`,
+            then the first available language. The `lang` field holds
+            the language of that variant. For a list attribute, the
+            elements are joined into one string with `"; "`. For a
+            value without a
+            declared language, `lang` holds a hint derived from the
+            alphabet of the text: Cyrillic → `ru`, Latin → `en`. The
+            hint is absent when the language is not determined.
+
+            A record value takes precedence. Otherwise, each component
+            variant contributes its own translation or fallback text.
+            The response joins distinct values and list items with
+            `"; "` in variant order. It omits `lang` if the resulting
+            text mixes languages or the language is unknown.
           schema:
             type: array
             items: {type: string, minLength: 1}
@@ -427,7 +480,8 @@ paths:
           headers:
             ETag:
               description: |
-                Strong `ETag` of the form "data-<data_revision>-<hash>-<locale>".
+                Strong `ETag` of the form
+                "data-<catalog_revision>-<data_revision>-<hash>-<locale>".
                 `hash` is a hash of the canonical query string:
                 parameter names sorted, `name=value` pairs joined with
                 “&”. The repeatable `id` contributes each of its
@@ -647,10 +701,12 @@ paths:
         case. Persons (authors and editors) and links are read only
         for the page rows.
 
-        The `ETag` is derived from `data_revision`, the canonical
-        query string, and the representation locale, as in
-        `GET /components`. Registry changes bump `data_revision`. A
-        repeated recognized parameter and an unknown query key fail
+        The `ETag` is derived from `catalog_revision`, `data_revision`,
+        the canonical query string, and the representation locale, as in
+        `GET /components`. Registry changes bump `data_revision`. The
+        rows carry names of source types, stored ones included, so a
+        catalog change yields a new `ETag`. A repeated recognized
+        parameter and an unknown query key fail
         with `400` `validation_failed`. Reading the full registry
         remains an export concern (the Go API `ListSources`), not
         REST.
@@ -666,7 +722,8 @@ paths:
           headers:
             ETag:
               description: |
-                Strong `ETag` of the form "data-<data_revision>-<hash>-<locale>":
+                Strong `ETag` of the form
+                "data-<catalog_revision>-<data_revision>-<hash>-<locale>":
                 `hash` is a hash of the canonical query string, as in search.
               schema: {type: string}
             Vary:
@@ -909,6 +966,19 @@ paths:
         synchronous, and run observation is the site's metrics hook.
         Write access is mounted by the site only on protected
         routes.
+
+        In the `catalog` section, every new definition requires
+        `name.en` (`meta_name_en_required`), including starter codes.
+        When updating a definition, omit `name` or set it to `null`
+        to keep all translations. An object replaces all translations
+        and must include `en` (`meta_name_en_missing`).
+
+        Only two attribute type changes are allowed, `text` to `ltext`
+        and `text_list` to `ltext_list`. Removing localization reports
+        `meta_attr_localized_type`. Other incompatible changes report
+        `meta_attr_type_change`. Each violation produces a root-level
+        issue. The import skips the entire catalog section and validates
+        records against the current catalog.
       parameters:
         - $ref: "#/components/parameters/AcceptLanguage"
         - {name: dry_run, in: query, schema: {type: boolean, enum: [true, false], default: false}, description: "Dry run without writing to the database. The value must be exactly `true` or `false`."}
@@ -1075,10 +1145,13 @@ components:
         Value dictionaries of the designation dictionary fields
         define the contents of the multi-select filters. The
         `material`/`subclass`/`adjustment` dictionaries are constant
-        domain registries. The `category` dictionary is a catalog
-        data dictionary, extended by import. Extensions without a bundle entry are
-        displayed as their code. The value order is stable: domain
-        registries and snapshot rows.
+        domain registries. The `category` dictionary is a catalog data
+        dictionary, extended by import. Names of the dictionary values
+        are catalog data stored in the database, one row per language;
+        the names of the `material`/`subclass`/`adjustment` values
+        arrive with the module's starter catalog. A dictionary value
+        without a name in the catalog is displayed as its code. The
+        value order is stable: domain registries and snapshot rows.
       required: [material, subclass, adjustment, category]
       properties:
         material:
@@ -1102,15 +1175,59 @@ components:
     CardAttribute:
       type: object
       required: [code, name]
+      description: |
+        An attribute value of the record or of a variant. The value
+        fields present depend on the attribute type.
       properties:
         code: {type: string}
-        name: {type: string}
-        text: {type: string}
+        name: {type: string, description: Attribute name per the request locale.}
+        text:
+          type: string
+          description: |
+            The text of a `text`, `ltext`, or `enum` attribute. For a
+            `ltext` attribute the value is the language variant chosen
+            by the request locale: the request language, then `en`,
+            then the first available language. For an `enum`
+            attribute the value is the enum value code. Its display
+            name, when present, is in `value_name`.
         texts:
           type: array
-          description: The note list of a `text_list` attribute in
-            fill order. Omitted for scalar attributes.
+          description: |
+            The item list of a `text_list` or `ltext_list` attribute in
+            fill order. For a `ltext_list` attribute the list is the
+            language variant chosen by the request locale, as for
+            `text`. Omitted for scalar attributes.
           items: {type: string}
+        lang:
+          type: string
+          description: |
+            Language of the returned `text`/`texts`. The field occurs
+            on `ltext` and `ltext_list` attributes only. It is the
+            language set on input or, for a value without a declared
+            language, a hint derived from the alphabet of the text:
+            Cyrillic → `ru`, Latin → `en`. The field is absent when the
+            language is not determined or the attribute is not
+            localizable. The hint is not stored.
+        text_langs:
+          type: object
+          description: |
+            All language variants of an `ltext` or `ltext_list`
+            attribute value: a “language code → text” object. The
+            field occurs only for values with declared languages. The
+            values are strings for `ltext` and arrays of strings for
+            `ltext_list`. The list lengths of different languages are
+            not tied to each other.
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: array
+                items: {type: string}
+        value_name:
+          type: string
+          description: |
+            Display name of an `enum` value per the request locale.
+            The field occurs only when the value has a name. `text`
+            stays the value code.
         num: {type: number}
         bool: {type: boolean}
     CardValue:
@@ -1124,6 +1241,16 @@ components:
         min: {type: number}
         max: {type: number}
         text: {type: string}
+        lang:
+          type: string
+          description: |
+            Language of the `text` of a localizable attribute column
+            (the `values` parameter with `attr.<code>` and the
+            attribute type `ltext` or `ltext_list`): the language of
+            the variant chosen by the request locale, or an alphabet
+            hint for a value without a declared language. The field is
+            absent for parameters, for non-localizable attributes, and
+            when the language is unknown or the text mixes languages.
         conditions:
           type: array
           items: {$ref: "#/components/schemas/Condition"}
@@ -1224,7 +1351,8 @@ components:
         A record data source: a book, a reference book, a datasheet, a
         standard, a specification (TU), an article, or a web page.
         Bibliographic texts are not localized. The `type_name` field
-        is the localized display name of the type (`sourcetype.<code>`).
+        is the localized display name of the type: a stored catalog
+        name.
       type: object
       required: [code, title, type, type_name, authors, editors, urls]
       properties:
@@ -1323,7 +1451,9 @@ components:
             Values of the requested columns (the `values` parameter)
             in request order. For every code present on the record,
             an element of the `CardValue` schema is returned (no
-            value — no element).
+            value — no element). For a localizable attribute column,
+            `text` holds the language variant chosen by the request
+            locale, and `lang` holds its language.
           items: {$ref: "#/components/schemas/CardValue"}
     SearchPage:
       type: object
@@ -1343,8 +1473,8 @@ components:
         and `GET /sources/{code}` responses. The input fields of
         `POST /sources` are the same, except `type_name` — it is
         computed per the locale. Bibliographic texts are not
-        localized. Only `type_name` is localized (the
-        `sourcetype.<code>` bundle).
+        localized. Only `type_name` is localized: it is a stored name
+        of the catalog source type.
       properties:
         code:
           type: string
@@ -1554,9 +1684,17 @@ components:
               additionalProperties: {oneOf: [{type: string}, {type: number}]}
             attributes:
               type: object
-              description: "Attribute code → value: a string, an array
-                of strings for text_list attributes, a number, or a
-                boolean. A null value leaves the attribute unset."
+              description: |
+                Attribute code → value: a string, an array of strings
+                for text_list attributes, a number, or a boolean. A
+                null value leaves the attribute unset. For an `ltext`
+                or `ltext_list` attribute the value is either a simple
+                form (a string or an array of strings, a value without
+                a declared language) or an object “language code →
+                text”. Languages are the codes of the module's
+                language registry (`en`, `ru`). English is not
+                mandatory. An unknown or repeated language code and
+                an empty text are errors.
             manufacturers:
               type: array
               items: {type: string}
@@ -1625,12 +1763,15 @@ components:
         label: {type: string}
         attributes:
           type: object
-          description: "Attribute code → variant value: construction
-            features that differ across variants. The value shape is
-            a string, an array of strings for text_list attributes, a
-            number, or a boolean, as in the record's attributes. A
-            null value leaves the attribute unset. The values are
-            replaced together with the `variants` set."
+          description: |
+            Attribute code → variant value: construction features
+            that differ across variants. The value shape is a string,
+            an array of strings for text_list attributes, a number,
+            or a boolean, as in the record's attributes. For an `ltext`
+            or `ltext_list` attribute the value may also be an object
+            “language code → text”, as in the record's attributes.
+            A null value leaves the attribute unset. The values are
+            replaced together with the `variants` set.
     UnitDef:
       type: object
       required: [code, name, symbol]
@@ -1696,6 +1837,14 @@ components:
         enum_values:
           type: array
           items: {type: string}
+        value_names:
+          type: object
+          description: |
+            Display names of enum values per the request locale: an
+            “enum value → name” object. The field is present only when
+            at least one value has a name. A value without a name is
+            displayed as its code.
+          additionalProperties: {type: string}
         condition_sets:
           type: array
           items: {$ref: "#/components/schemas/ConditionSet"}
@@ -1706,7 +1855,13 @@ components:
         code: {type: string}
         name: {type: string}
         group: {type: string}
-        type: {type: string, enum: [text, text_list, bool, int, number, enum]}
+        type:
+          type: string
+          enum: [text, text_list, ltext, ltext_list, bool, int, number, enum]
+          description: |
+            `text` and `text_list` are notation and identifier texts:
+            they are not localized. `ltext` and `ltext_list` are
+            reading texts with language variants.
         unit: {type: string}
         validation_rule: {type: string}
         sort_order: {type: integer}
@@ -1717,6 +1872,14 @@ components:
         enum_values:
           type: array
           items: {type: string}
+        value_names:
+          type: object
+          description: |
+            Display names of enum values per the request locale: an
+            “enum value → name” object. The field is present only when
+            at least one value has a name. A value without a name is
+            displayed as its code.
+          additionalProperties: {type: string}
     SystemDef:
       type: object
       required: [code, name]

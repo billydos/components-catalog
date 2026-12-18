@@ -137,19 +137,26 @@ func floorDiv3(x int) int {
 // FormatValue — значение с единицей по локали: удобная производная
 // единица отображения (мантисса в [1, 1000)) либо символ канонической
 // единицы, если приставки не определены. unit "" — безразмерное значение.
-func FormatValue(l Language, unit string, v float64) string {
+// symbol — символ канонической единицы по локали (данные каталога:
+// поле symbol единицы в снимке); значения с приставками собирают
+// таблицы приставок кода — с хранимым символом они не комбинируются.
+// Ниль-символ — единица выводится своим кодом.
+func FormatValue(l Language, unit string, v float64, symbol func(unit string) string) string {
+	if symbol == nil {
+		symbol = func(unit string) string { return unit }
+	}
 	num := FormatNumber(l, v)
 	if unit == "" {
 		return num
 	}
 	b, ok := unitExps[unit]
 	if !ok {
-		return num + " " + UnitSymbol(l, unit)
+		return num + " " + symbol(unit)
 	}
 	// Экспонента значения в базовых единицах; ноль выводится символом
 	// канонической единицы.
 	if v == 0 || math.IsInf(v, 0) || math.IsNaN(v) {
-		return num + " " + UnitSymbol(l, unit)
+		return num + " " + symbol(unit)
 	}
 	k := 3 * floorDiv3(decExp(v)+b)
 	if k < -12 {
@@ -169,6 +176,11 @@ func FormatValue(l Language, unit string, v float64) string {
 		// мантисса 1000…9999 остаётся как есть.
 		mantissa /= 1000
 		k += 3
+	}
+	if k == b {
+		// Приставка не потребовалась — единица выводится собственным
+		// символом.
+		return FormatNumber(l, mantissa) + " " + symbol(unit)
 	}
 	s := scriptFor(l)
 	return FormatNumber(l, mantissa) + " " + s.prefixes[k] + s.bases[unit]
