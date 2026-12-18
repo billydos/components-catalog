@@ -32,8 +32,7 @@ func ApplyCatalog(base *Snapshot, in Input) (*Snapshot, []Problem) {
 	applyNames(out, in)
 	probs = validateMetaschema(out)
 	if len(probs) == 0 {
-		// Смена типа локализуемого атрибута — после метасхемы: структурно
-		// негодная строка отчётается своими нарушениями.
+		// Сначала сообщаем об ошибках самой строки, затем проверяем смену типа.
 		probs = validateTypeChanges(base, in)
 	}
 	return out, probs

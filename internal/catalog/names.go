@@ -362,11 +362,8 @@ func nameFieldValid(entity NameEntity, value, field string) bool {
 	return false
 }
 
-// validateTypeChanges — смена типа атрибута с локализуемого на
-// нелокализуемый запрещена: хранимые варианты по языкам перестали бы
-// читаться и экспортироваться в форме, которую принимает новый тип.
-// Обратный переход (text → ltext) свободен: значения без языка остаются
-// корректными.
+// validateTypeChanges разрешает добавить переводы без изменения формы
+// значения. Остальные переходы требуют преобразования уже записанных данных.
 func validateTypeChanges(base *Snapshot, in Input) []Problem {
 	if base == nil {
 		return nil
@@ -374,32 +371,39 @@ func validateTypeChanges(base *Snapshot, in Input) []Problem {
 	var probs []Problem
 	for _, a := range in.Attributes {
 		cur, ok := base.Attribute(a.Code)
-		if !ok || !cur.Type.Localizable() || a.Type.Localizable() {
+		if !ok || cur.Type == a.Type ||
+			cur.Type == AttrText && a.Type == AttrLText ||
+			cur.Type == AttrTextList && a.Type == AttrLTextList {
 			continue
 		}
-		probs = append(probs, metaProblem(domain.MsgMetaAttrLocalizedType,
-			a.Code, string(cur.Type), string(a.Type)))
+		id := domain.MsgMetaAttrTypeChange
+		if cur.Type.Localizable() && !a.Type.Localizable() {
+			id = domain.MsgMetaAttrLocalizedType
+		}
+		probs = append(probs, metaProblem(id, a.Code, string(cur.Type), string(a.Type)))
 	}
 	return probs
 }
 
-// CheckImportNames — правило импорта каталога: код, которого нет в снимке
-// base, обязан нести название на каноническом en (name.en) — каждый
-// отображаемый код каталога имеет английское название в хранилище (D15:
-// названия — только данные, бандлов названий нет). К сидированию правило
-// не применяется (полнота названий сида — TestSeedNames). Проблемы — в
-// порядке подразделов и строк входа.
+// CheckImportNames проверяет name.en при создании определения и замене
+// его названия. Без ключа name существующая строка сохраняет все языки.
+// Правило не зависит от происхождения кода и не применяется при сидировании.
 func CheckImportNames(base *Snapshot, in Input) []Problem {
 	var probs []Problem
 	for _, r := range nameObjects(&in) {
-		if r.Code == "" || base.HasNameObject(DefinitionName(r.Entity, r.Code, NameField)) {
+		key := DefinitionName(r.Entity, r.Code, NameField)
+		names, set := in.Names[key]
+		if r.Code == "" || strings.TrimSpace(names[string(domain.LanguageEn)]) != "" {
 			continue
 		}
-		name := in.Names[DefinitionName(r.Entity, r.Code, NameField)][string(domain.LanguageEn)]
-		if strings.TrimSpace(name) == "" {
-			probs = append(probs, metaProblem(domain.MsgMetaNameEnRequired,
-				string(r.Entity), r.Code))
+		id := domain.MsgMetaNameEnRequired
+		if base.HasNameObject(key) {
+			if !set {
+				continue
+			}
+			id = domain.MsgMetaNameEnMissing
 		}
+		probs = append(probs, metaProblem(id, string(r.Entity), r.Code))
 	}
 	return probs
 }

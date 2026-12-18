@@ -38,10 +38,9 @@ func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error
 // и определений источников). Вердикт «нет изменений» перепроверяется
 // свежей ревизией: параллельный писатель между чтением снимка и решением
 // не даёт устаревшего пропуска (единственный контролируемый ретрай —
-// по образцу записей устройств). Правило импорта (D14, D15): код, которого
-// нет в снимке, обязан нести название на en (CheckImportNames) —
-// названий каталога вне данных нет; сидирование идёт внутренним путём
-// без этого правила (полнота названий сида закреплена тестом).
+// по образцу записей устройств). Правило импорта (D14, D15): при создании кода
+// и замене названия требуется name.en (CheckImportNames). Полноту
+// названий при сидировании проверяет тест.
 func (s *CatalogService) Import(ctx context.Context, in catalog.Input) (bool, error) {
 	return s.importCatalog(ctx, in, catalogImportFill)
 }
@@ -51,8 +50,7 @@ func (s *CatalogService) Import(ctx context.Context, in catalog.Input) (bool, er
 type catalogImportMode int
 
 const (
-	// catalogImportFill — импорт файла наполнения: новый код обязан нести
-	// название на en.
+	// catalogImportFill — импорт файла наполнения: проверяем name.en.
 	catalogImportFill catalogImportMode = iota
 	// catalogImportSeed — сидирование пустой базы: правило названий не
 	// действует (сид несёт названия всех своих кодов).

@@ -61,6 +61,14 @@ func suiteCatalogEnumNames(t *testing.T, factory configFactory) {
 	if changed, err = cat.Import(ctx, catalog.Input{Attributes: []catalog.AttributeDef{coating("enamel")}}); err != nil || changed {
 		t.Fatalf("повторное усечение: changed=%v err=%v", changed, err)
 	}
+	// Прямой вызов Go API проходит ту же проверку, что и импорт файла.
+	changed, err = cat.Import(ctx, catalog.Input{
+		Attributes: []catalog.AttributeDef{coating("enamel")},
+		Names:      map[catalog.NameKey]catalog.Localized{nameKey: {"ru": "эмаль"}},
+	})
+	if de, ok := domain.AsError(err); changed || !ok || de.MsgID != domain.MsgMetaNameEnMissing {
+		t.Fatalf("замена названия без name.en: changed=%v err=%v", changed, err)
+	}
 	// Код не из сида без name.en не вводится.
 	_, err = cat.Import(ctx, catalog.Input{
 		Attributes: []catalog.AttributeDef{{Code: "finish", Type: catalog.AttrText, Active: true}},

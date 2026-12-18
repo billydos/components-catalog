@@ -223,7 +223,7 @@ func TestCheckImportNames(t *testing.T) {
 	newParam := catalog.ParameterDef{Code: "hfe_bias", Group: "electrical", ValueType: catalog.ValueRange}
 	in := catalog.Input{
 		Parameters: []catalog.ParameterDef{newParam, *hfe},
-		Names:      paramNames("hfe", catalog.Localized{"ru": "без английского"}),
+		Names:      paramNames("hfe", catalog.Localized{"en": "gain"}),
 	}
 	probs := catalog.CheckImportNames(base, in)
 	if len(probs) != 1 || probs[0].MsgID != domain.MsgMetaNameEnRequired || probs[0].Args[1] != "hfe_bias" {
@@ -233,14 +233,14 @@ func TestCheckImportNames(t *testing.T) {
 	if probs := catalog.CheckImportNames(base, in); len(probs) != 0 {
 		t.Fatalf("с name.en правило ещё нарушено: %v", probs)
 	}
-	// Код, уже введённый данными, правилу не подлежит.
+	// Обновление без ключа name сохраняет название введённого кода.
 	introduced, probs := catalog.ApplyCatalog(base, catalog.Input{
 		Parameters: []catalog.ParameterDef{newParam}, Names: paramNames("hfe_bias", catalog.Localized{"en": "hFE at bias"}),
 	})
 	if len(probs) != 0 {
 		t.Fatalf("проблемы: %v", probs)
 	}
-	in2 := catalog.Input{Parameters: []catalog.ParameterDef{newParam}, Names: paramNames("hfe_bias", nil)}
+	in2 := catalog.Input{Parameters: []catalog.ParameterDef{newParam}}
 	if probs := catalog.CheckImportNames(introduced, in2); len(probs) != 0 {
 		t.Fatalf("введённый код без названий во входе: %v", probs)
 	}
@@ -312,30 +312,40 @@ func TestApplyNamesEnumTrimOneStep(t *testing.T) {
 	}
 }
 
-// Смена типа атрибута с локализуемого на нелокализуемый запрещена
-// (значения по языкам стали бы нечитаемы); text → ltext свободен.
+// При смене типа сохраняются форма значения и его переводы.
 func TestValidateTypeChanges(t *testing.T) {
 	base := seedSnapshot(t)
-	ltext, _ := base.Attribute("description")
-	downgraded := *ltext
-	downgraded.Type = catalog.AttrText
-	_, probs := catalog.ApplyCatalog(base, catalog.Input{Attributes: []catalog.AttributeDef{downgraded}})
-	if len(probs) != 1 || probs[0].MsgID != domain.MsgMetaAttrLocalizedType ||
-		probs[0].Message != domain.Msgf(domain.MsgMetaAttrLocalizedType, "description", "ltext", "text") {
-		t.Fatalf("смена ltext → text: %v", messages(probs))
-	}
-	text, _ := base.Attribute("caseVariant")
-	upgraded := *text
-	upgraded.Type = catalog.AttrLText
-	if _, probs := catalog.ApplyCatalog(base, catalog.Input{Attributes: []catalog.AttributeDef{upgraded}}); len(probs) != 0 {
-		t.Fatalf("смена text → ltext отвергнута: %v", messages(probs))
-	}
-	// Локализуемый в локализуемый — свободно.
-	list, _ := base.Attribute("notes")
-	toScalar := *list
-	toScalar.Type = catalog.AttrLText
-	if _, probs := catalog.ApplyCatalog(base, catalog.Input{Attributes: []catalog.AttributeDef{toScalar}}); len(probs) != 0 {
-		t.Fatalf("смена ltext_list → ltext отвергнута: %v", messages(probs))
+	for _, tc := range []struct {
+		code string
+		to   catalog.AttrType
+		want domain.MsgID
+	}{
+		{code: "caseVariant", to: catalog.AttrLText},
+		{code: "spec", to: catalog.AttrLTextList},
+		{code: "notes", to: catalog.AttrLTextList},
+		{code: "description", to: catalog.AttrText, want: domain.MsgMetaAttrLocalizedType},
+		{code: "description", to: catalog.AttrLTextList, want: domain.MsgMetaAttrTypeChange},
+		{code: "notes", to: catalog.AttrLText, want: domain.MsgMetaAttrTypeChange},
+		{code: "spec", to: catalog.AttrLText, want: domain.MsgMetaAttrTypeChange},
+		{code: "spec", to: catalog.AttrText, want: domain.MsgMetaAttrTypeChange},
+		{code: "caseVariant", to: catalog.AttrLTextList, want: domain.MsgMetaAttrTypeChange},
+	} {
+		t.Run(tc.code+"_"+string(tc.to), func(t *testing.T) {
+			cur, ok := base.Attribute(tc.code)
+			if !ok {
+				t.Fatal("в сиде нет атрибута")
+			}
+			next := *cur
+			next.Type = tc.to
+			_, probs := catalog.ApplyCatalog(base, catalog.Input{Attributes: []catalog.AttributeDef{next}})
+			if tc.want == "" && len(probs) == 0 {
+				return
+			}
+			if len(probs) != 1 || probs[0].MsgID != tc.want ||
+				probs[0].Message != domain.Msgf(tc.want, tc.code, string(cur.Type), string(tc.to)) {
+				t.Fatalf("ожидалось %q, получено %v", tc.want, messages(probs))
+			}
+		})
 	}
 }
 

@@ -207,6 +207,7 @@ const (
 	MsgMetaAttrRuleRowMissing         MsgID = "meta_attr_rule_row_missing"
 	MsgMetaAttrRuleWrongLevel         MsgID = "meta_attr_rule_wrong_level"
 	MsgMetaAttrLocalizedType          MsgID = "meta_attr_localized_type"
+	MsgMetaAttrTypeChange             MsgID = "meta_attr_type_change"
 	MsgMetaNameNoRow                  MsgID = "meta_name_no_row"
 	MsgMetaNameField                  MsgID = "meta_name_field"
 	MsgMetaNameEnumValue              MsgID = "meta_name_enum_value"
@@ -214,6 +215,7 @@ const (
 	MsgMetaNameLanguage               MsgID = "meta_name_language"
 	MsgMetaNameEmpty                  MsgID = "meta_name_empty"
 	MsgMetaNameEnRequired             MsgID = "meta_name_en_required"
+	MsgMetaNameEnMissing              MsgID = "meta_name_en_missing"
 
 	// Сообщения формата наполнения (internal/importer).
 	MsgImportRootNotObject                MsgID = "import_root_not_object"
@@ -843,6 +845,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgMetaAttrRuleRowMissing:             {},
 	MsgMetaAttrRuleWrongLevel:             {},
 	MsgMetaAttrLocalizedType:              {},
+	MsgMetaAttrTypeChange:                 {},
 	MsgMetaNameNoRow:                      {},
 	MsgMetaNameField:                      {},
 	MsgMetaNameDictionaryCode:             {},
@@ -850,6 +853,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgMetaNameLanguage:                   {},
 	MsgMetaNameEmpty:                      {},
 	MsgMetaNameEnRequired:                 {},
+	MsgMetaNameEnMissing:                  {},
 	MsgImportRootNotObject:                {},
 	MsgImportRootUnknownKey:               {},
 	MsgImportRootSectionArray:             {},

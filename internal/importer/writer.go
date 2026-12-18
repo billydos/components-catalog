@@ -442,9 +442,8 @@ func valueTree(v service.CardValue) value {
 // catalogTree строит дерево секции catalog из снимка (подразделы —
 // в порядке catalogSubsections; пустые поля опускаются: чтение
 // восстанавливает нулевые значения, is_active пишется всегда явно).
-// Хранимые названия (D14) пишутся у своих строк: name (symbol,
-// description) и enum_names — только для групп, у которых названия есть
-// (на свежей базе — все коды: названия сида хранятся данными, D15).
+// Пустые группы названий пишем явно: иначе при переносе в другую базу
+// останутся её переводы, в том числе названия из сида.
 func catalogTree(snap *catalog.Snapshot) value {
 	cat := value{kind: kindObject}
 	ix := nameReader{snap: snap}
@@ -565,26 +564,23 @@ type nameReader struct {
 }
 
 // namedRow — начало строки подраздела: code и ключи названий определения
-// (name, symbol, description — только заданные), в порядке ключей чтения.
+// (name, symbol, description), в порядке ключей чтения.
 func (ix nameReader) namedRow(entity catalog.NameEntity, code string) []member {
 	members := []member{pair("code", str(code))}
 	for _, field := range nameKeys(string(entity)) {
-		if lv := ix.snap.NamesOf(catalog.DefinitionName(entity, code, field)); lv != nil {
-			members = append(members, pair(field, localizedTree(lv)))
-		}
+		lv := ix.snap.NamesOf(catalog.DefinitionName(entity, code, field))
+		members = append(members, pair(field, localizedTree(lv)))
 	}
 	return members
 }
 
 // enumNamesMember — ключ enum_names строки параметра либо атрибута:
-// значения в порядке enum_values, у которых есть названия; ok — ключ
-// пишется.
+// все значения в порядке enum_values. Без значений ключ не пишется.
 func (ix nameReader) enumNamesMember(entity catalog.NameEntity, code string, enums []string) (member, bool) {
 	var members []member
 	for _, v := range enums {
-		if lv := ix.snap.NamesOf(catalog.EnumValueName(entity, code, v)); lv != nil {
-			members = append(members, pair(v, localizedTree(lv)))
-		}
+		lv := ix.snap.NamesOf(catalog.EnumValueName(entity, code, v))
+		members = append(members, pair(v, localizedTree(lv)))
 	}
 	if len(members) == 0 {
 		return member{}, false

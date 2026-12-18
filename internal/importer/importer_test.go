@@ -1334,6 +1334,104 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		}
 	})
 
+	t.Run("CatalogUpdatePreservesTranslations", func(t *testing.T) {
+		app := openApp(t, factory)
+		ctx := context.Background()
+		file := filepath.Join(t.TempDir(), "translations.jsonc")
+		write(t, file, `{"catalog":{"categories":[{"code":"custom","name":{"en":"custom","ru":"особый"}}]},
+			"transistors":[{"name":"МП39","system":"other","attributes":{"notes":{"ru":["один","два"]}}}]}`)
+		if rep := importFile(t, app, file, false); rep.HasIssues() || !rep.CatalogApplied || rep.Added != 1 {
+			t.Fatalf("начальное наполнение: %+v", rep)
+		}
+		before, err := app.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			section string
+			want    domain.MsgID
+		}{
+			{name: "listToScalar", section: `"attributes":[{"code":"notes","type":"ltext"}]`, want: domain.MsgMetaAttrTypeChange},
+			{name: "replace", section: `"categories":[{"code":"custom","name":{"ru":"новый"}}]`, want: domain.MsgMetaNameEnMissing},
+			{name: "clear", section: `"units":[{"code":"V","name":{}}]`, want: domain.MsgMetaNameEnMissing},
+			{name: "omitted", section: `"categories":[{"code":"custom"}]`},
+			{name: "null", section: `"categories":[{"code":"custom","name":null}]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				write(t, file, `{"catalog":{`+tc.section+`}}`)
+				for _, dry := range []bool{true, false} {
+					rep := importFile(t, app, file, dry)
+					if rep.CatalogApplied || (tc.want == "" && rep.HasIssues()) ||
+						(tc.want != "" && (len(rep.Issues) != 1 || rep.Issues[0].MsgID != tc.want)) {
+						t.Fatalf("dry_run=%v, ожидалось %q, отчёт %+v", dry, tc.want, rep)
+					}
+				}
+			})
+		}
+		after, err := app.Snapshot(ctx)
+		if err != nil || after.Revision != before.Revision || !catalog.RowsEqual(before, after) {
+			t.Fatalf("каталог изменился: %v", err)
+		}
+		card, found, err := app.Services().Devices.Get(ctx, domain.KindTransistor, "МП39")
+		if err != nil || !found || len(card.Attributes) != 1 || len(card.Attributes[0].Localized) != 1 ||
+			!slices.Equal(card.Attributes[0].Localized[0].Texts, []string{"один", "два"}) {
+			t.Fatalf("список после отказа: %+v, %v", card, err)
+		}
+	})
+
+	t.Run("CatalogClearedNamesRoundTrip", func(t *testing.T) {
+		ctx := context.Background()
+		for _, format := range []Format{FormatJSONC, FormatYAML, FormatNDJSON} {
+			t.Run(string(format), func(t *testing.T) {
+				src := openApp(t, factory)
+				snap, err := src.Snapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				unit, hasUnit := snap.Unit("V")
+				sys, hasSystem := snap.System("gost")
+				attr, hasAttr := snap.Attribute("functionalChar")
+				if !hasUnit || !hasSystem || !hasAttr {
+					t.Fatal("в сиде нет V, gost или functionalChar")
+				}
+				in := catalog.Input{
+					Units:      []catalog.UnitDef{unit},
+					Systems:    []catalog.SystemDef{sys},
+					Attributes: []catalog.AttributeDef{*attr},
+					Names: map[catalog.NameKey]catalog.Localized{
+						catalog.DefinitionName(catalog.NameUnits, "V", catalog.SymbolField):           {},
+						catalog.DefinitionName(catalog.NameSystems, "gost", catalog.DescriptionField): {},
+						catalog.EnumValueName(catalog.NameAttributes, "functionalChar", "linear"):     {},
+					},
+				}
+				if changed, err := src.Services().Catalog.Import(ctx, in); err != nil || !changed {
+					t.Fatalf("очистка названий: %v", err)
+				}
+				want, err := src.Snapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var buf bytes.Buffer
+				if err := New(src).ExportCatalog(ctx, &buf, format); err != nil {
+					t.Fatal(err)
+				}
+				// На PostgreSQL фабрика заново создаёт таблицы в той же базе.
+				dst := openApp(t, factory)
+				for _, changed := range []bool{true, false} {
+					rep, err := New(dst).ImportCatalogFile(ctx, bytes.NewReader(buf.Bytes()), "catalog."+string(format), false)
+					if err != nil || rep.HasIssues() || rep.CatalogApplied != changed {
+						t.Fatalf("импорт, ожидалось изменение=%v: %v %+v", changed, err, rep)
+					}
+				}
+				got, err := dst.Snapshot(ctx)
+				if err != nil || !catalog.RowsEqual(want, got) {
+					t.Fatalf("каталог после переноса отличается от исходного: %v", err)
+				}
+			})
+		}
+	})
+
 	t.Run("CatalogExportRoundTrip", func(t *testing.T) {
 		app := openApp(t, factory)
 		for _, format := range []Format{FormatJSONC, FormatYAML, FormatNDJSON} {

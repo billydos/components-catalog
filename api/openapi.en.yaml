@@ -949,13 +949,18 @@ paths:
         Write access is mounted by the site only on protected
         routes.
 
-        The `catalog` section follows the import rule: a definition
-        code missing from the catalog must carry an English name
-        (`name.en`). Otherwise the run reports the root-level problem
-        `meta_name_en_required`, the catalog is not applied, and the
-        records are validated against the current catalog. The rule
-        has no exceptions: a row of the module's starter catalog that
-        is missing from this database carries a name too.
+        In the `catalog` section, every new definition requires
+        `name.en` (`meta_name_en_required`), including starter codes.
+        When updating a definition, omit `name` or set it to `null`
+        to keep all translations. An object replaces all translations
+        and must include `en` (`meta_name_en_missing`).
+
+        Only two attribute type changes are allowed, `text` to `ltext`
+        and `text_list` to `ltext_list`. Removing localization reports
+        `meta_attr_localized_type`. Other incompatible changes report
+        `meta_attr_type_change`. Each violation produces a root-level
+        issue. The import skips the entire catalog section and validates
+        records against the current catalog.
       parameters:
         - $ref: "#/components/parameters/AcceptLanguage"
         - {name: dry_run, in: query, schema: {type: boolean, enum: [true, false], default: false}, description: "Dry run without writing to the database. The value must be exactly `true` or `false`."}
