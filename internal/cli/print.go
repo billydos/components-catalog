@@ -58,7 +58,7 @@ func fieldDisplayValue(nm names, f domain.Field) string {
 		return nm.CategoryName(f.Text)
 	}
 	if f.IsNum {
-		return i18n.FormatNumber(nm.lang, f.Num)
+		return i18n.FormatNumber(nm.Lang, f.Num)
 	}
 	return f.Text
 }
@@ -313,7 +313,7 @@ func valueString(nm names, v service.CardValue, snap *catalog.Snapshot) string {
 		if def, ok := snap.Condition(c.Condition); ok && def.Unit != "" {
 			unit = " " + nm.UnitSymbol(def.Unit)
 		}
-		conds = append(conds, fmt.Sprintf("%s=%s%s", c.Condition, i18n.FormatNumber(nm.lang, c.Value), unit))
+		conds = append(conds, fmt.Sprintf("%s=%s%s", c.Condition, i18n.FormatNumber(nm.Lang, c.Value), unit))
 	}
 	return value + nm.msg(domain.MsgCliCondAt, joinParts(conds))
 }

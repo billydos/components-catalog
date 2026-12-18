@@ -440,7 +440,7 @@ func searchValueToJSON(nm names, v service.SearchValue) cardValueJSON {
 	if v.Column.Attr {
 		vj.Name = nm.AttributeName(v.Column.Code)
 		if len(v.Value.Localized) > 0 {
-			pick, _ := catalog.PickLocalized(v.Value.Localized, string(nm.lang))
+			pick, _ := nm.PickLocalized(v.Value.Localized)
 			vj.Text, vj.Lang = pick.Text, pick.Lang
 		} else {
 			vj.Lang = nm.detectedLang(service.CardAttribute{

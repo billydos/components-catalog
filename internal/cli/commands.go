@@ -311,27 +311,27 @@ func sectionOf(snap *catalog.Snapshot, group string) string {
 
 // canonicalizeFilter канонизирует значение словарного фильтра поиска
 // (material, subclass, adjustment, category): код либо отображаемое
-// название локали → стабильный код. Словарь category — каталожные коды
+// название любого языка → стабильный код. Словарь category — каталожные коды
 // снимка базы команды (snap nil — фильтр category недопустим). Значение
 // base (тип записи) канонизируется как обозначение.
 func canonicalizeFilter(name, value string, snap *catalog.Snapshot) (string, error) {
 	switch name {
 	case "material":
-		if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameMaterials, value,
+		if code, ok := snap.CodeByName(catalog.NameMaterials, value,
 			catalog.DictionaryCodes(catalog.NameMaterials)); ok {
 			return code, nil
 		}
 		return value, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgUnknownMaterial, value)
 	case "subclass":
-		if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameSubclasses, value,
+		if code, ok := snap.CodeByName(catalog.NameSubclasses, value,
 			catalog.DictionaryCodes(catalog.NameSubclasses)); ok {
 			return code, nil
 		}
 		return value, domain.NewErrorf(domain.CodeValidationFailed,
 			domain.MsgUnknownSubclass, value, strings.Join(domain.SubclassCodes(), ", "))
 	case "adjustment":
-		if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameAdjustments, value,
+		if code, ok := snap.CodeByName(catalog.NameAdjustments, value,
 			catalog.DictionaryCodes(catalog.NameAdjustments)); ok {
 			return code, nil
 		}
@@ -346,7 +346,7 @@ func canonicalizeFilter(name, value string, snap *catalog.Snapshot) (string, err
 	case "category":
 		if snap != nil {
 			// Категория канонизируется и названием любого из хранимых языков.
-			if code, ok := newNames(snap, i18n.En).codeByName(catalog.NameCategories, value, snap.CategoryCodes()); ok {
+			if code, ok := snap.CodeByName(catalog.NameCategories, value, snap.CategoryCodes()); ok {
 				return code, nil
 			}
 			return value, domain.NewErrorf(domain.CodeValidationFailed,
