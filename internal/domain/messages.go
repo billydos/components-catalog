@@ -321,6 +321,7 @@ const (
 	MsgImportCatalogCondsetEmpty          MsgID = "import_catalog_condset_empty"
 	MsgImportCatalogRow                   MsgID = "import_catalog_row"
 	MsgImportCatalogRowCode               MsgID = "import_catalog_row_code"
+	MsgImportExportChanged                MsgID = "import_export_changed"
 	MsgImportFormatUnknown                MsgID = "import_format_unknown"
 	MsgImportFormatByExt                  MsgID = "import_format_by_ext"
 	MsgImportFormatLineOnly               MsgID = "import_format_line_only"
@@ -374,6 +375,9 @@ const (
 
 	// Сообщения сервисного слоя (internal/service).
 	MsgSvcRecordNameMissing     MsgID = "svc_record_name_missing"
+	MsgSvcRecordConflict        MsgID = "svc_record_conflict"
+	MsgSvcRenameVersion         MsgID = "svc_rename_version"
+	MsgSvcRenameUnchanged       MsgID = "svc_rename_unchanged"
 	MsgSvcRecordAlreadyExists   MsgID = "svc_record_already_exists"
 	MsgSvcSectionUnknown        MsgID = "svc_section_unknown"
 	MsgSvcSectionMissing        MsgID = "svc_section_missing"
@@ -964,6 +968,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgImportCatalogCondsetEmpty:          {},
 	MsgImportCatalogRow:                   {},
 	MsgImportCatalogRowCode:               {},
+	MsgImportExportChanged:                {},
 	MsgImportFormatUnknown:                {},
 	MsgImportFormatByExt:                  {},
 	MsgImportFormatLineOnly:               {},
@@ -1011,6 +1016,9 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgStorageCommitReadOnly:              {},
 	MsgSeedFailed:                         {},
 	MsgSvcRecordNameMissing:               {},
+	MsgSvcRecordConflict:                  {},
+	MsgSvcRenameVersion:                   {},
+	MsgSvcRenameUnchanged:                 {},
 	MsgSvcRecordAlreadyExists:             {},
 	MsgSvcSectionUnknown:                  {},
 	MsgSvcSectionMissing:                  {},

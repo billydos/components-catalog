@@ -36,6 +36,22 @@ func (m *Importer) Export(ctx context.Context, w io.Writer, format Format, kind 
 		return domain.NewErrorf(domain.CodeInvalidImportFile,
 			domain.MsgImportFormatUnknown, string(format))
 	}
+	// Пакеты читаются разными транзакциями. Смена обозначения между
+	// ними может оставить в файле ссылку на прежнее имя аналога.
+	beforeCatalog, beforeData, err := m.app.Revisions(ctx)
+	if err != nil {
+		return err
+	}
+	checkRevisions := func() error {
+		catalogRev, dataRev, err := m.app.Revisions(ctx)
+		if err != nil {
+			return err
+		}
+		if catalogRev != beforeCatalog || dataRev != beforeData {
+			return domain.NewErrorf(domain.CodeRecordConflict, domain.MsgImportExportChanged)
+		}
+		return nil
+	}
 	snap, err := m.app.Snapshot(ctx)
 	if err != nil {
 		return err
@@ -75,7 +91,7 @@ func (m *Importer) Export(ctx context.Context, w io.Writer, format Format, kind 
 				return err
 			}
 		}
-		return nil
+		return checkRevisions()
 	}
 
 	root := value{kind: kindObject}
@@ -96,6 +112,9 @@ func (m *Importer) Export(ctx context.Context, w io.Writer, format Format, kind 
 		root.members = append(root.members, member{name: catalog.KindSection(k.Code), value: array(records...)})
 	}
 
+	if err := checkRevisions(); err != nil {
+		return err
+	}
 	if format == FormatYAML {
 		return writeYAMLTree(w, root)
 	}

@@ -95,7 +95,8 @@ import "strings"
 // база получает названия сида для своих кодов каталога (только
 // отсутствующие группы) и локализуемые типы описательных атрибутов;
 // шаг идемпотентен, DDL не меняет.
-const SchemaVersion = 19
+// Версия 20 добавляет версию записи и прежнее обозначение в событии переименования.
+const SchemaVersion = 20
 
 // SchemaBaseline — минимальная поддерживаемая версия схемы базы
 // (docs/plan/09-schema-migrations.md §2): база старее не открывается
@@ -268,6 +269,7 @@ var ddlStatements = []string{
     kind_code    TEXT NOT NULL REFERENCES kinds(code),
     system_code  TEXT NOT NULL REFERENCES designation_systems(code),
     designation  TEXT NOT NULL,
+    version      INTEGER NOT NULL DEFAULT 1,
     UNIQUE (kind_code, designation)
 )`,
 
@@ -430,7 +432,8 @@ var ddlStatements = []string{
     op          TEXT NOT NULL,
     kind_code   TEXT NOT NULL,
     designation TEXT NOT NULL,
-    device_id   INTEGER NOT NULL
+    device_id   INTEGER NOT NULL,
+    previous_designation TEXT NULL
 )`,
 
 	// Индексы — docs/plan/02-database.md §3.

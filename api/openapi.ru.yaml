@@ -574,6 +574,107 @@ paths:
           $ref: "#/components/responses/InternalError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+  /api/v1/components/id/{id}/rename:
+    post:
+      tags: [components]
+      operationId: components_rename
+      summary: Переименование записи в пределах класса
+      description: |
+        Переименование сохраняет ID и класс записи. Параметр пути `id`
+        определяет исходную запись. Параметры запроса `kind`, `designation`
+        и `version` задают ожидаемые класс, каноническое обозначение
+        и версию записи. В значении `designation` символ `/` допускается
+        в URL-кодировке.
+
+        Поле `name` в теле запроса задаёт новое обозначение. После
+        канонизации оно должно отличаться от текущего. Поле `system`
+        задаёт систему обозначений, например `gost` или `other`.
+        При отсутствии `system` система определяется автоматически.
+
+        Секции изменяются по правилам `PUT`. Если секция отсутствует
+        или равна `null`, её данные сохраняются. При смене системы
+        сохраняются только допустимые в ней явные поля. Входящие ссылки
+        на запись сохраняются независимо от содержимого запроса.
+
+        Прежнее обозначение становится синонимом, только если оно входит
+        в секцию `synonyms` запроса. Собственный синоним записи может стать
+        основным обозначением, если тот же запрос заменяет список синонимов
+        и исключает из него это обозначение.
+
+        Сервис в одной транзакции разбирает новое обозначение, применяет
+        секции и обновляет данные для поиска и группировки по типу.
+        При ошибке сервис отменяет все правки и не создаёт событие.
+
+        Ответ содержит обновлённую карточку. Поля `card.kind` и
+        `previous_designation` определяют прежний адрес. В поток изменений
+        попадает одно событие `updated` с обоими обозначениями и тем же ID.
+
+        Повтор успешного запроса возвращает `409` с кодом `record_conflict`,
+        пока запись с этим ID существует. Если ответ потерян, текущие
+        обозначение и версия доступны через `GET /api/v1/components/id/{id}`.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+        - {name: kind, in: query, required: true, schema: {type: string}, example: transistor}
+        - {name: designation, in: query, required: true, schema: {type: string}, example: ЭП328А-2}
+        - {name: version, in: query, required: true, schema: {type: integer, format: int64, minimum: 1}}
+        - $ref: "#/components/parameters/AcceptLanguage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DeviceRecord"}
+            example: {name: 3П328А-2, system: gost}
+      responses:
+        "200":
+          description: Обновлённая карточка и прежнее обозначение.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RenameResponse"}
+        "400":
+          description: |
+            Обязательный параметр отсутствует, значение параметра неверно,
+            ключ запроса повторяется или неизвестен. Ошибка формата тела
+            запроса, включая неверный тип секции, даёт `invalid_import_file`.
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: |
+            Запись с указанным ID отсутствует (`not_found`).
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409":
+          description: |
+            Код `record_conflict` означает, что класс, обозначение или версия
+            записи с указанным ID не совпадают с параметрами запроса.
+            Код `already_exists` означает, что новое обозначение уже занято
+            записью или синонимом. Операция не перезаписывает другую запись.
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "422":
+          description: |
+            Каноническое обозначение не изменилось, новое обозначение не подходит классу или системе либо секция не прошла проверку.
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
   /api/v1/components/{kind}/{designation}:
     get:
       tags: [components]
@@ -611,11 +712,14 @@ paths:
       operationId: components_put
       summary: Upsert записи с семантикой секций
       description: |
-        Тело запроса — запись наполнения: `name`/`system` и секции.
-        Поле `name` обязано совпадать с `designation` пути, иначе
-        запрос завершается ошибкой `422` `designation_mismatch`.
-        Класс задаётся путём и переопределяет автодетект — так
-        создаются записи системы `other`.
+        Путь задаёт класс и каноническое обозначение записи. Поле `name`
+        должно совпадать с обозначением в пути и после канонизации,
+        и после разбора в выбранной системе. При несовпадении сервис
+        возвращает `422 designation_mismatch`. Например, для JIS полное
+        обозначение `2SC1815` обязательно и в пути, и в теле запроса.
+        Без `system` система определяется автоматически. При смене системы
+        сервис обновляет поля разбора и увеличивает версию записи, даже
+        если в запросе нет секций.
 
         Исходы применения:
 
@@ -1363,9 +1467,17 @@ components:
           type: string
     Card:
       type: object
-      required: [id, kind, kind_name, system, system_name, designation, fields, attributes, groups, variants, manufacturers, analogs, backlinks, synonyms, sources]
+      required: [id, version, kind, kind_name, system, system_name, designation, fields, attributes, groups, variants, manufacturers, analogs, backlinks, synonyms, sources]
       properties:
         id: {type: integer, format: int64}
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+          description: |
+            Начальная версия записи равна 1. Каждое обновление или
+            переименование увеличивает её на единицу. Исход `Skipped`
+            и изменения других записей не влияют на версию.
         kind: {type: string}
         kind_name: {type: string}
         system: {type: string}
@@ -1409,6 +1521,12 @@ components:
     Outcome:
       type: string
       enum: [Added, UpdatedExisting, Skipped]
+    RenameResponse:
+      type: object
+      required: [previous_designation, card]
+      properties:
+        previous_designation: {type: string}
+        card: {$ref: "#/components/schemas/Card"}
     UpsertResponse:
       type: object
       required: [outcome, card]
@@ -1592,6 +1710,12 @@ components:
         kind: {type: string, description: Код класса записи.}
         designation: {type: string, description: Каноническое обозначение.}
         device_id: {type: integer, format: int64, description: Стабильный id записи.}
+        previous_designation:
+          type: string
+          description: |
+            Поле содержит прежнее каноническое обозначение и присутствует
+            только в событии `updated` при переименовании. Поле `designation`
+            содержит новое обозначение.
     ChangesResponse:
       type: object
       required: [events, data_revision]
@@ -1649,18 +1773,18 @@ components:
           required: [name]
           properties:
             name: {type: string, description: Обозначение.}
-            system: {type: string, description: "Система обозначений. Обязательна для `other`."}
+            system: {type: [string, "null"], description: "Система обозначений. Обязательна для `other`."}
             fields:
-              type: object
+              type: [object, "null"]
               description: |
                 Явные классификационные поля задаются объектом «код
                 поля → значение словаря». Поле `assembly` принимает
                 число 0 или 1. Секция задаёт только поля, которые парсер системы обозначений
                 записи не устанавливает сам, и только применимые
                 к классу. Заменяется целиком.
-              additionalProperties: {oneOf: [{type: string}, {type: number}]}
+              additionalProperties: {type: [string, number, "null"]}
             attributes:
-              type: object
+              type: [object, "null"]
               description: |
                 Код атрибута → значение: строка, массив строк для
                 атрибутов типа text_list, число или логическое.
@@ -1672,13 +1796,13 @@ components:
                 обязателен. Неизвестный либо повторный код языка и
                 пустой текст — ошибки.
             manufacturers:
-              type: array
+              type: [array, "null"]
               items: {type: string}
             variants:
-              type: array
+              type: [array, "null"]
               items: {$ref: "#/components/schemas/DeviceVariant"}
             analogs:
-              type: array
+              type: [array, "null"]
               description: |
                 Исходящие направленные ссылки на аналоги: обозначения
                 того же класса либо объекты с заметкой характера
@@ -1696,7 +1820,7 @@ components:
                       name: {type: string}
                       note: {type: string}
             synonyms:
-              type: array
+              type: [array, "null"]
               description: |
                 Исторические названия записи. Обозначение-синоним не
                 является записью: find и поиск (`q=`) разрешают его
@@ -1715,7 +1839,7 @@ components:
                       yearFrom: {type: integer}
                       yearTo: {type: integer}
             sources:
-              type: array
+              type: [array, "null"]
               description: |
                 Ссылки на источники данных записи: строки-коды реестра
                 либо объекты с кодом и заметкой места в источнике.
@@ -1736,7 +1860,7 @@ components:
       properties:
         label: {type: string}
         attributes:
-          type: object
+          type: [object, "null"]
           description: |
             Код атрибута → значение исполнения: конструктивные
             признаки, различающиеся по исполнениям. Форма значения —

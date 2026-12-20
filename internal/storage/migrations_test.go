@@ -1029,3 +1029,68 @@ func TestMigrationSeedsCatalogNamesPostgres(t *testing.T) {
 		t.Errorf("строк названий %d, ожидалось 104: %+v", len(snap.Names), snap.Names)
 	}
 }
+
+// Шаг 20 начинает счёт версий с единицы и сохраняет старые события
+// без придуманного прежнего обозначения.
+func TestMigrationRecordVersionsSQLite(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, Config{Dialect: "sqlite", DSN: fixtureSQLiteCopy(t, 19)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck — тестовое соединение
+	_, before, err := db.Revisions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.queryRow(ctx, `SELECT COUNT(*) FROM change_events`, nil).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	events, after, err := db.LoadChangeEvents(ctx, 0, 1000)
+	if err != nil || count == 0 || len(events) != count || after != before+1 {
+		t.Fatalf("события %d → %d, ревизия %d → %d: %v", count, len(events), before, after, err)
+	}
+	for _, event := range events {
+		dev, err := db.FindDevice(ctx, event.Kind, event.Designation)
+		if err != nil || dev == nil || dev.ID != event.DeviceID || dev.Version != 1 || event.PreviousDesignation != "" {
+			t.Fatalf("событие %+v, запись %+v: %v", event, dev, err)
+		}
+	}
+}
+
+// Конкурент мог завершить шаг 20 между чтением версии и началом
+// транзакции. Повтор ALTER TABLE не должен завершаться ошибкой.
+func TestMigrationConcurrentStep20(t *testing.T) {
+	ctx := t.Context()
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			dsn := filepath.Join(t.TempDir(), "migration.db")
+			if dialect == "postgres" {
+				dsn = testutil.PostgresDSN(t)
+				testutil.DropAllTables(t, dsn)
+			}
+			db, err := Open(ctx, Config{Dialect: dialect, DSN: dsn})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close() //nolint:errcheck — тестовое соединение
+			if err := db.CreateFixture(ctx, 19); err != nil {
+				t.Fatal(err)
+			}
+			step, ok := migrationByTo(20)
+			if !ok {
+				t.Fatal("нет шага 20")
+			}
+			if err := db.applyStep(ctx, step, 19); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.applyStep(ctx, step, 19); !errors.Is(err, errStepRace) {
+				t.Fatalf("повтор шага: %v", err)
+			}
+		})
+	}
+}

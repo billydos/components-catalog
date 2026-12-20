@@ -29,6 +29,11 @@ func (s *DeviceService) buildCards(ctx context.Context, snap *catalog.Snapshot, 
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck — откат транзакции чтения
+	return buildCardsTx(ctx, tx, snap, ids)
+}
+
+// buildCardsTx собирает в том числе результат переименования до фиксации записи.
+func buildCardsTx(ctx context.Context, tx *storage.Tx, snap *catalog.Snapshot, ids []int64) ([]*Card, error) {
 	devs, err := tx.FindDevicesByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
@@ -297,6 +302,7 @@ func assembleCard(snap *catalog.Snapshot, dev *storage.DeviceRow,
 	synonyms []storage.SynonymRow, sources []storage.DeviceSourceRow) *Card {
 	card := &Card{
 		ID:            dev.ID,
+		Version:       dev.Version,
 		Kind:          dev.Kind,
 		System:        dev.System,
 		Designation:   dev.Designation,
@@ -562,23 +568,28 @@ func (s *DeviceService) Find(ctx context.Context, kind domain.Kind, designation 
 // читается по каноническому обозначению (kind == "" — любой класс),
 // карточка собирается пакетным чтением.
 func (s *DeviceService) findBySynonym(ctx context.Context, kind domain.Kind, canonical string) (FindResult, error) {
-	owner, err := s.app.db.FindSynonymOwner(ctx, kind, canonical)
+	snap, err := s.app.cache.Snapshot(ctx)
+	if err != nil {
+		return FindResult{}, err
+	}
+	tx, err := s.app.db.BeginReadOnly(ctx)
+	if err != nil {
+		return FindResult{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck — откат транзакции чтения
+	owner, err := tx.FindSynonymOwner(ctx, kind, canonical)
 	if err != nil {
 		return FindResult{}, err
 	}
 	if owner == nil {
 		return FindResult{}, nil
 	}
-	snap, err := s.app.cache.Snapshot(ctx)
-	if err != nil {
-		return FindResult{}, err
-	}
-	cards, err := s.buildCards(ctx, snap, []int64{owner.DeviceID})
+	cards, err := buildCardsTx(ctx, tx, snap, []int64{owner.DeviceID})
 	if err != nil {
 		return FindResult{}, err
 	}
 	if len(cards) == 0 {
-		return FindResult{}, nil // параллельное удаление владельца синонима
+		return FindResult{}, nil
 	}
 	return FindResult{Found: cards[0], MatchedBySynonym: canonical}, nil
 }

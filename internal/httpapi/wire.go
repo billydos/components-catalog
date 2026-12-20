@@ -233,6 +233,7 @@ type sourcesApplyJSON struct {
 
 // cardJSON — карточка записи (docs/plan/04-module-functionality.md §2).
 type cardJSON struct {
+	Version       int64              `json:"version"`
 	ID            int64              `json:"id"`
 	Kind          string             `json:"kind"`
 	KindName      string             `json:"kind_name"`
@@ -254,6 +255,7 @@ type cardJSON struct {
 func cardToJSON(nm names, c *service.Card) cardJSON {
 	out := cardJSON{
 		ID:            c.ID,
+		Version:       c.Version,
 		Kind:          string(c.Kind),
 		KindName:      nm.KindName(string(c.Kind)),
 		System:        string(c.System),
@@ -566,12 +568,13 @@ func parameterStatsToJSON(nm names, ps service.ParameterStats) parameterStatsJSO
 // канонические, отображаемых строк нет — данные для синхронизации
 // производных индексов, не UI.
 type changeEventJSON struct {
-	ID          int64  `json:"id"`
-	Revision    int64  `json:"revision"`
-	Op          string `json:"op"`
-	Kind        string `json:"kind"`
-	Designation string `json:"designation"`
-	DeviceID    int64  `json:"device_id"`
+	PreviousDesignation string `json:"previous_designation,omitempty"`
+	ID                  int64  `json:"id"`
+	Revision            int64  `json:"revision"`
+	Op                  string `json:"op"`
+	Kind                string `json:"kind"`
+	Designation         string `json:"designation"`
+	DeviceID            int64  `json:"device_id"`
 }
 
 // changesResponseJSON — GET /changes: страница событий (курсор — id
@@ -589,7 +592,7 @@ func changesToJSON(p service.ChangesPage) changesResponseJSON {
 	for _, e := range p.Events {
 		out.Events = append(out.Events, changeEventJSON{
 			ID: e.ID, Revision: e.Revision, Op: string(e.Op),
-			Kind: string(e.Kind), Designation: e.Designation, DeviceID: e.DeviceID,
+			Kind: string(e.Kind), Designation: e.Designation, DeviceID: e.DeviceID, PreviousDesignation: e.PreviousDesignation,
 		})
 	}
 	return out
@@ -898,4 +901,10 @@ func kindsToJSON(kinds []domain.Kind) []string {
 		out = append(out, string(k))
 	}
 	return out
+}
+
+// renameResponseJSON сохраняет прежний адрес в том же классе, что и карточка.
+type renameResponseJSON struct {
+	PreviousDesignation string   `json:"previous_designation"`
+	Card                cardJSON `json:"card"`
 }

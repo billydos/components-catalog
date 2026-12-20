@@ -17,6 +17,7 @@ import (
 
 // DeviceRow — строка devices.
 type DeviceRow struct {
+	Version     int64
 	ID          int64
 	Kind        domain.Kind
 	System      domain.System
@@ -130,6 +131,11 @@ func (d *DB) FindDeviceAnyKind(ctx context.Context, designation string) (*Device
 	return findDeviceAnyKind(ctx, d.reads, designation)
 }
 
+// FindDeviceAnyKind ищет в снимке транзакции первую запись по обозначению.
+func (tx *Tx) FindDeviceAnyKind(ctx context.Context, designation string) (*DeviceRow, error) {
+	return findDeviceAnyKind(ctx, tx.tx, designation)
+}
+
 // FindSynonymOwner возвращает запись-владельца синонима по каноническому
 // обозначению синонима (kind == "" — любой класс, детерминированно первая
 // по kind_code, как FindDeviceAnyKind); nil — синонима нет. Уникальность
@@ -198,7 +204,7 @@ func (t *Tx) FindDevice(ctx context.Context, kind domain.Kind, designation strin
 
 func findDevice(ctx context.Context, q queryer, kind domain.Kind, designation string) (*DeviceRow, error) {
 	row := queryRowContext(ctx, q, `
-SELECT id, kind_code, system_code, designation FROM devices
+SELECT id, kind_code, system_code, designation, version FROM devices
 WHERE kind_code = @kind AND designation = @designation`,
 		map[string]any{"kind": string(kind), "designation": designation})
 	return scanDevice(row)
@@ -206,7 +212,7 @@ WHERE kind_code = @kind AND designation = @designation`,
 
 func findDeviceAnyKind(ctx context.Context, q queryer, designation string) (*DeviceRow, error) {
 	row := queryRowContext(ctx, q, `
-SELECT id, kind_code, system_code, designation FROM devices
+SELECT id, kind_code, system_code, designation, version FROM devices
 WHERE designation = @designation
 ORDER BY kind_code
 LIMIT 1`,
@@ -216,7 +222,7 @@ LIMIT 1`,
 
 func scanDevice(row *sql.Row) (*DeviceRow, error) {
 	var r DeviceRow
-	err := row.Scan(&r.ID, &r.Kind, &r.System, &r.Designation)
+	err := row.Scan(&r.ID, &r.Kind, &r.System, &r.Designation, &r.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -608,7 +614,7 @@ func findDevicesByIDs(ctx context.Context, q queryer, ids []int64) ([]*DeviceRow
 	err := eachIDChunk(ids, func(chunk []int64) error {
 		args := make(map[string]any, len(chunk))
 		rows, err := queryContext(ctx, q, `
-SELECT id, kind_code, system_code, designation FROM devices
+SELECT id, kind_code, system_code, designation, version FROM devices
 WHERE id IN `+inList("id", chunk, args)+` ORDER BY id`, args)
 		if err != nil {
 			return err
@@ -616,7 +622,7 @@ WHERE id IN `+inList("id", chunk, args)+` ORDER BY id`, args)
 		defer rows.Close()
 		for rows.Next() {
 			var r DeviceRow
-			if err := rows.Scan(&r.ID, &r.Kind, &r.System, &r.Designation); err != nil {
+			if err := rows.Scan(&r.ID, &r.Kind, &r.System, &r.Designation, &r.Version); err != nil {
 				return err
 			}
 			out = append(out, &r)
@@ -1124,6 +1130,34 @@ SELECT id FROM devices WHERE kind_code = @kind AND designation = @designation`,
 		return 0, false, err
 	}
 	return id, false, nil
+}
+
+// RenameDevice меняет адрес и систему только при совпадении исходной
+// записи. Нулевое число строк означает, что исходник успел измениться.
+func (tx *Tx) RenameDevice(ctx context.Context, src *DeviceRow, designation string, system domain.System) (bool, error) {
+	res, err := tx.exec(ctx, `
+UPDATE devices SET designation = @new, system_code = @system, version = version + 1
+WHERE id = @id AND kind_code = @kind AND designation = @old AND version = @version`,
+		map[string]any{"id": src.ID, "kind": string(src.Kind), "old": src.Designation,
+			"version": src.Version, "new": designation, "system": string(system)})
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// UpdateDevice сохраняет систему разбора и увеличивает версию записи.
+func (tx *Tx) UpdateDevice(ctx context.Context, id int64, system domain.System) error {
+	_, err := tx.exec(ctx, `UPDATE devices SET system_code = @system, version = version + 1 WHERE id = @id`,
+		map[string]any{"id": id, "system": string(system)})
+	return err
+}
+
+// ClearDesignationFields удаляет все поля перед повторным разбором обозначения.
+func (tx *Tx) ClearDesignationFields(ctx context.Context, id int64) error {
+	_, err := tx.exec(ctx, `DELETE FROM device_designation_fields WHERE device_id = @id`, map[string]any{"id": id})
+	return err
 }
 
 // InsertDesignationFields записывает поля разбора обозначения; поля,
@@ -1651,8 +1685,9 @@ func (t *Tx) deleteDeviceWhere(ctx context.Context, cond string, args map[string
 	if err != nil {
 		return nil, err
 	}
-	res, err := t.exec(ctx, `DELETE FROM devices WHERE id = @id`,
-		map[string]any{"id": dev.ID})
+	// Параллельное переименование могло освободить исходный адрес.
+	res, err := t.exec(ctx, `DELETE FROM devices WHERE id = @id AND designation = @designation`,
+		map[string]any{"id": dev.ID, "designation": dev.Designation})
 	if err != nil {
 		return nil, err
 	}
@@ -1674,7 +1709,7 @@ func (t *Tx) deleteDeviceWhere(ctx context.Context, cond string, args map[string
 // транзакции, без LIMIT: условие ключа выбирает не более одной строки).
 func findDeviceWhere(ctx context.Context, q queryer, cond string, args map[string]any) (*DeviceRow, error) {
 	row := queryRowContext(ctx, q,
-		`SELECT id, kind_code, system_code, designation FROM devices WHERE `+cond, args)
+		`SELECT id, kind_code, system_code, designation, version FROM devices WHERE `+cond, args)
 	return scanDevice(row)
 }
 

@@ -23,6 +23,7 @@ type PoolConfig = service.PoolConfig
 
 type (
 	DeviceInput         = service.DeviceInput
+	RenameSource        = service.RenameSource
 	SectionInput        = service.SectionInput
 	VariantInput        = service.VariantInput
 	AnalogInput         = service.AnalogInput

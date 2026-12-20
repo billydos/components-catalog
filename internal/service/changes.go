@@ -15,8 +15,7 @@ type ChangeOp string
 const (
 	// ChangeOpCreated — запись создана (исход Upsert/Create — Added).
 	ChangeOpCreated ChangeOp = "created"
-	// ChangeOpUpdated — секции существующей записи применены
-	// (исход UpdatedExisting).
+	// ChangeOpUpdated обозначает обновление секций или переименование записи.
 	ChangeOpUpdated ChangeOp = "updated"
 	// ChangeOpDeleted — запись удалена (каскад), включая компенсационные
 	// удаления импортёра.
@@ -29,12 +28,13 @@ const (
 // (события одной ревизии различаются id). События покрывают только
 // изменения данных: изменения каталога отслеживаются ETag GET /catalog.
 type ChangeEvent struct {
-	ID          int64
-	Revision    int64
-	Op          ChangeOp
-	Kind        domain.Kind
-	Designation string
-	DeviceID    int64
+	ID                  int64
+	Revision            int64
+	Op                  ChangeOp
+	Kind                domain.Kind
+	Designation         string
+	DeviceID            int64
+	PreviousDesignation string // До переименования. Для остальных событий пусто.
 }
 
 // ChangesPage — страница потока изменений с текущей data_revision
@@ -69,7 +69,7 @@ func (s *DeviceService) Changes(ctx context.Context, after int64, limit int) (Ch
 	for _, r := range rows {
 		page.Events = append(page.Events, ChangeEvent{
 			ID: r.ID, Revision: r.Revision, Op: ChangeOp(r.Op),
-			Kind: r.Kind, Designation: r.Designation, DeviceID: r.DeviceID,
+			Kind: r.Kind, Designation: r.Designation, DeviceID: r.DeviceID, PreviousDesignation: r.PreviousDesignation,
 		})
 	}
 	return page, nil

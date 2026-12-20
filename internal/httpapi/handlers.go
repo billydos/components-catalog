@@ -535,8 +535,7 @@ func (a *API) handleCreate(w *responseWriter, r *http.Request, _ map[string]stri
 // (422 designation_mismatch).
 func (a *API) handlePut(w *responseWriter, r *http.Request, params map[string]string) {
 	kind := domain.Kind(params["kind"])
-	snap, err := checkKind(r, a.app, kind)
-	if err != nil {
+	if _, err := checkKind(r, a.app, kind); err != nil {
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
@@ -559,6 +558,16 @@ func (a *API) handlePut(w *responseWriter, r *http.Request, params map[string]st
 		a.writeError(w, r, http.StatusUnprocessableEntity, domain.CodeDesignationMismatch, domain.MsgApiDesignationMismatch)
 		return
 	}
+	// Разбор может дополнить обозначение после канонизации, как в JIS.
+	parsed, err := a.app.Services().Designations.ParseForSystem(r.Context(), in.Name, in.System, kind)
+	if err != nil {
+		a.writeDomainErr(w, r, err, false)
+		return
+	}
+	if parsed.Designation != pathDesignation {
+		a.writeError(w, r, http.StatusUnprocessableEntity, domain.CodeDesignationMismatch, domain.MsgApiDesignationMismatch)
+		return
+	}
 	in.Kind = kind
 	outcome, err := a.app.Services().Devices.Upsert(r.Context(), in)
 	if err != nil {
@@ -577,8 +586,64 @@ func (a *API) handlePut(w *responseWriter, r *http.Request, params map[string]st
 			domain.MsgApiCardNotFound, pathDesignation)
 		return
 	}
+	snap, err := a.app.Snapshot(r.Context())
+	if err != nil {
+		a.writeErr(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, upsertResponseJSON{
 		Outcome: string(outcome), Card: cardToJSON(newNames(snap, requestLang(r)), card),
+	})
+}
+
+// handleRename принимает исходный адрес и версию отдельно от тела PUT.
+// Обозначение в строке запроса может содержать косую черту.
+func (api *API) handleRename(w *responseWriter, r *http.Request, params map[string]string) {
+	values, err := parseStrictQuery(r)
+	if err != nil {
+		api.writeDomainErr(w, r, err, true)
+		return
+	}
+	if err := rejectDuplicateParams(values, "kind", "designation", "version"); err != nil {
+		api.writeDomainErr(w, r, err, true)
+		return
+	}
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if key != "kind" && key != "designation" && key != "version" {
+			api.writeError(w, r, http.StatusBadRequest, domain.CodeValidationFailed, domain.MsgApiQueryParamUnknown, key)
+			return
+		}
+	}
+	id, idErr := strconv.ParseInt(params["id"], 10, 64)
+	version, versionErr := strconv.ParseInt(values.Get("version"), 10, 64)
+	if idErr != nil || versionErr != nil || id <= 0 || version <= 0 {
+		api.writeError(w, r, http.StatusBadRequest, domain.CodeValidationFailed, domain.MsgSvcRenameVersion)
+		return
+	}
+	kind := domain.Kind(values.Get("kind"))
+	if _, err := checkKind(r, api.app, kind); err != nil {
+		api.writeDomainErr(w, r, err, true)
+		return
+	}
+	old, err := domain.Canonicalize(values.Get("designation"))
+	if err != nil {
+		api.writeDomainErr(w, r, err, true)
+		return
+	}
+	in, err := api.readRecordBody(w, r)
+	if err != nil {
+		api.writeDomainErr(w, r, err, false)
+		return
+	}
+	in.Kind = kind
+	src := service.RenameSource{ID: id, Designation: old, Version: version}
+	card, snap, err := api.app.Services().Devices.RenameWithSnapshot(r.Context(), src, in)
+	if err != nil {
+		api.writeDomainErr(w, r, err, false)
+		return
+	}
+	writeJSON(w, http.StatusOK, renameResponseJSON{
+		PreviousDesignation: old, Card: cardToJSON(newNames(snap, requestLang(r)), card),
 	})
 }
 

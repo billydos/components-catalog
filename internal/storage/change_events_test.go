@@ -27,7 +27,7 @@ func TestChangeEventsCursor(t *testing.T) {
 				if err != nil {
 					t.Fatalf("вставка %s: %v", designation, err)
 				}
-				if err := tx.RecordChange(ctx, op, domain.KindResistor, designation, id); err != nil {
+				if err := tx.RecordChange(ctx, ChangeEvent{Op: op, Kind: domain.KindResistor, Designation: designation, DeviceID: id}); err != nil {
 					t.Fatalf("событие %s: %v", designation, err)
 				}
 				if err := tx.Commit(); err != nil {

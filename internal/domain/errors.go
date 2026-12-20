@@ -26,6 +26,7 @@ const (
 	CodeNotFound                 Code = "not_found"
 	CodeParameterNotApplicable   Code = "parameter_not_applicable"
 	CodePowerSuffix              Code = "power_suffix_not_supported"
+	CodeRecordConflict           Code = "record_conflict"
 	CodeSchemaMigrationFailed    Code = "schema_migration_failed"
 	CodeSchemaVersionMismatch    Code = "schema_version_mismatch"
 	CodeSchemaVersionUnsupported Code = "schema_version_unsupported"
@@ -55,6 +56,7 @@ var codeRegistry = map[Code]struct{}{
 	CodeNotFound:                 {},
 	CodeParameterNotApplicable:   {},
 	CodePowerSuffix:              {},
+	CodeRecordConflict:           {},
 	CodeSchemaMigrationFailed:    {},
 	CodeSchemaVersionMismatch:    {},
 	CodeSchemaVersionUnsupported: {},

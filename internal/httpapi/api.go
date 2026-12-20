@@ -110,6 +110,7 @@ var routes = []route{
 	{method: http.MethodGet, pattern: apiPrefix + "/components", op: "components_list", handler: (*API).handleSearch},
 	{method: http.MethodPost, pattern: apiPrefix + "/components", op: "components_create", handler: (*API).handleCreate},
 	{method: http.MethodGet, pattern: apiPrefix + "/components/id/{id}", op: "components_by_id", handler: (*API).handleGetByID},
+	{method: http.MethodPost, pattern: apiPrefix + "/components/id/{id}/rename", op: "components_rename", handler: (*API).handleRename},
 	{method: http.MethodGet, pattern: apiPrefix + "/components/{kind}/{designation}", op: "components_get", handler: (*API).handleGet},
 	{method: http.MethodPut, pattern: apiPrefix + "/components/{kind}/{designation}", op: "components_put", handler: (*API).handlePut},
 	{method: http.MethodDelete, pattern: apiPrefix + "/components/{kind}/{designation}", op: "components_delete", handler: (*API).handleDelete},
@@ -372,7 +373,7 @@ func statusFor(code domain.Code, inQuery bool) int {
 	switch code {
 	case domain.CodeNotFound:
 		return http.StatusNotFound
-	case domain.CodeAlreadyExists:
+	case domain.CodeAlreadyExists, domain.CodeRecordConflict:
 		return http.StatusConflict
 	case domain.CodeSourceInUse:
 		return http.StatusConflict

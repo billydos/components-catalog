@@ -107,6 +107,17 @@ var migrations = []Migration{
 			}
 			return tx.BumpCatalogRevision(ctx)
 		}},
+	{To: 20, Desc: "переименование: версия записи и прежнее обозначение в потоке изменений",
+		DDL: []string{
+			`ALTER TABLE change_events ADD COLUMN previous_designation TEXT NULL`,
+		},
+		Data: func(ctx context.Context, tx *Tx) error {
+			stmt := tx.dialect.RewriteDDL(`ALTER TABLE devices ADD COLUMN version INTEGER NOT NULL DEFAULT 1`)
+			if _, err := tx.exec(ctx, stmt, nil); err != nil {
+				return err
+			}
+			return tx.BumpDataRevision(ctx)
+		}},
 }
 
 // Замороженный DDL шагов 17 и 18 — дословные копии определений на момент
@@ -404,6 +415,19 @@ func (d *DB) applyStep(ctx context.Context, m Migration, from int) error {
 		return fail(err)
 	}
 	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+	// Занимаем строку версии до ALTER TABLE. После ожидания конкурента
+	// устаревший шаг не должен повторно добавлять уже созданную колонку.
+	guard, err := tx.exec(ctx, `
+UPDATE schema_meta SET value = value
+WHERE key = 'schema_version' AND value = @from`, map[string]any{"from": strconv.Itoa(from)})
+	if err != nil {
+		return fail(err)
+	}
+	if n, err := guard.RowsAffected(); err != nil {
+		return fail(err)
+	} else if n == 0 {
+		return errStepRace
+	}
 	for _, stmt := range m.DDL {
 		s := d.dialect.RewriteDDL(stmt)
 		for attempt := 0; ; attempt++ {

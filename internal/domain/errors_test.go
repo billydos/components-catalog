@@ -27,6 +27,7 @@ func TestKnownCodes(t *testing.T) {
 		"not_found",
 		"parameter_not_applicable",
 		"power_suffix_not_supported",
+		"record_conflict",
 		"schema_migration_failed",
 		"schema_version_mismatch",
 		"schema_version_unsupported",

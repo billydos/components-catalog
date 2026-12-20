@@ -363,6 +363,37 @@ func restSuite(ctx context.Context, r *report, srv, tmp string, l leg) {
 			strings.Contains(body, "2N9013"),
 		detail(status, body)...)
 
+	// CC-18. Исправление опечатки меняет систему и сохраняет ID.
+	status, body, _ = cl.do(ctx, http.MethodPut, "/components/transistor/"+url.PathEscape("ЭП328А-2"),
+		`{"name":"ЭП328А-2","system":"other"}`, nil)
+	type record struct {
+		ID          int64  `json:"id"`
+		Version     int64  `json:"version"`
+		Designation string `json:"designation"`
+		System      string `json:"system"`
+	}
+	var src, dst struct {
+		Card     record `json:"card"`
+		Previous string `json:"previous_designation"`
+	}
+	r.check("rest/rename-source", "PUT создаёт исходную запись для переименования",
+		status == http.StatusOK && json.Unmarshal([]byte(body), &src) == nil && src.Card.ID > 0 && src.Card.Version > 0,
+		detail(status, body)...)
+	rename := fmt.Sprintf("/components/id/%d/rename?kind=transistor&designation=%s&version=%d",
+		src.Card.ID, url.QueryEscape(src.Card.Designation), src.Card.Version)
+	const draft = `{"name":"3П328А-2"}`
+	status, body, _ = cl.do(ctx, http.MethodPost, rename, draft, nil)
+	renamed := r.check("rest/rename", "Переименование сохраняет ID и определяет систему ГОСТ",
+		status == http.StatusOK && json.Unmarshal([]byte(body), &dst) == nil && dst.Card.ID == src.Card.ID &&
+			dst.Card.Version == src.Card.Version+1 && dst.Previous == "ЭП328А-2" && dst.Card.Designation == "3П328А-2" &&
+			dst.Card.System == "gost", detail(status, body)...)
+	status, body, _ = cl.do(ctx, http.MethodPost, rename, draft, nil)
+	r.check("rest/rename-retry", "Повтор переименования возвращает 409",
+		status == http.StatusConflict && strings.Contains(body, "record_conflict"), detail(status, body)...)
+	if renamed {
+		cl.do(ctx, http.MethodDelete, "/components/transistor/"+url.PathEscape(dst.Card.Designation), "", nil)
+	}
+
 	// Реестр источников (CC-17): применение определений (идемпотентность),
 	// страница с поиском и ETag, чтение по коду, удаление — связанный
 	// источник 409 source_in_use, снятие ссылки чистит сироту (адресная

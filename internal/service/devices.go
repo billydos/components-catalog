@@ -100,32 +100,9 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 			return "", err
 		}
 	}
-	// Явные классификационные поля (секция fields): валидация после
-	// разбора — известны класс и система записи.
-	var explicit []domain.Field
-	if in.Fields != nil {
-		explicit, err = validateExplicitFields(p, *in.Fields, snap)
-		if err != nil {
-			return "", err
-		}
-	}
-	// Имена секций — из групп каталога (неизвестная секция — ошибка,
-	// значения не теряются молча).
-	checkSections := func(sections []SectionInput) error {
-		for _, sec := range sections {
-			if _, ok := snap.GroupBySection(sec.Section); !ok {
-				return domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcSectionUnknown, sec.Section)
-			}
-		}
-		return nil
-	}
-	if err := checkSections(in.Sections); err != nil {
+	explicit, err := validateSections(in, p, snap)
+	if err != nil {
 		return "", err
-	}
-	for _, v := range safeVariants(&in) {
-		if err := checkSections(v.Sections); err != nil {
-			return "", err
-		}
 	}
 	merger := &stateMerger{snap: snap}
 
@@ -154,7 +131,7 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 	// неотрекаемыми; изменённый upsert по-прежнему валидируется и может
 	// быть отвергнут (значения деактивированных параметров секции
 	// заменяются на актуальные — ограничение зафиксировано в плане 04).
-	if outcome, err, done := skippedOrValidated(merger, snap, p, dev, cur, merged); done {
+	if outcome, err, done := skippedOrValidated(merger, p, dev, cur, merged); done {
 		return outcome, err
 	}
 	outcome := OutcomeUpdatedExisting
@@ -172,18 +149,10 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 	// проходят встречные проверки до коммита друг друга. SQLite — no-op
 	// (одно соединение записи). Канонизация синонимов здесь ошибок не даёт:
 	// фаза чтения уже отвергла неканонизируемые.
-	var claimSynonyms []string
-	if in.Synonyms != nil {
-		claimSynonyms = make([]string, 0, len(*in.Synonyms))
-		for _, s := range *in.Synonyms {
-			canonical, err := domain.Canonicalize(s.Designation)
-			if err != nil {
-				return "", err
-			}
-			claimSynonyms = append(claimSynonyms, canonical)
-		}
+	claims, err := designationClaims(p.Designation, &in)
+	if err != nil {
+		return "", err
 	}
-	claims := append([]string{p.Designation}, claimSynonyms...)
 
 	// Фаза записи — атомарная транзакция записи: состояние перечитывается
 	// (между фазами мог писать конкурент), валидация повторяется по
@@ -201,18 +170,18 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 			if err != nil {
 				return "", false, err
 			}
-			// Сериализация заявок обозначений — до всех проверок чтением
-			// этой транзакции (postgresql — advisory lock до конца
-			// транзакции; sqlite — no-op).
-			if err := tx.LockDesignations(ctx, string(p.Kind), claims); err != nil {
-				return "", false, err
-			}
 			// Откат в defer закрывает транзакцию на любом выходе итерации
 			// (ошибка применения, гонка createOnly, дрейф ревизии); после
 			// Commit безопасен — ErrTxDone. Открытая транзакция не покидает
 			// итерацию: единственное соединение записи SQLite и блокировки
 			// postgres не застревают после сбоя посреди записи.
 			defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+			// Сериализация заявок обозначений — до всех проверок чтением
+			// этой транзакции (postgresql — advisory lock до конца
+			// транзакции; sqlite — no-op).
+			if err := tx.LockDesignations(ctx, string(p.Kind), claims); err != nil {
+				return "", false, err
+			}
 			dev, cur, merged, analogs, sourceRefs, err := s.readMerged(ctx, tx, merger, p, &in, explicit, pending)
 			if err != nil {
 				return "", false, err
@@ -235,13 +204,13 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 				return "", false, domain.NewErrorf(domain.CodeAlreadyExists,
 					domain.MsgSvcRecordAlreadyExists, p.Designation)
 			}
-			if out, err, done := skippedOrValidatedCommit(merger, snap, p, tx, dev, cur, merged); done {
+			if out, err, done := skippedOrValidatedCommit(merger, p, tx, dev, cur, merged); done {
 				return out, false, err
 			}
 			if dev == nil {
-				return OutcomeAdded, false, s.writeUpsert(ctx, tx, 0, p, in, cur, merged, explicit, analogs, sourceRefs, snap, createOnly)
+				return OutcomeAdded, false, writeUpsert(ctx, tx, 0, p, in, merged, analogs, sourceRefs, snap, createOnly)
 			}
-			return OutcomeUpdatedExisting, false, s.writeUpsert(ctx, tx, dev.ID, p, in, cur, merged, explicit, analogs, sourceRefs, snap, false)
+			return OutcomeUpdatedExisting, false, writeUpsert(ctx, tx, dev.ID, p, in, merged, analogs, sourceRefs, snap, false)
 		}()
 		if retry {
 			fresh, ferr := s.app.cache.Snapshot(ctx)
@@ -328,22 +297,34 @@ func (s *DeviceService) readMerged(ctx context.Context, tx *storage.Tx, merger *
 		stateAnalogs = append(stateAnalogs, stateAnalog{Designation: a.designation, Note: a.note})
 	}
 	merged := merger.merge(cur, in, explicit, stateAnalogs, synonyms, stateSources)
+	if dev != nil && dev.System != p.System && in.Fields == nil {
+		merged.fields, err = carryFields(merged.fields, dev.System, p, merger.snap)
+		if err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+	}
 	return dev, cur, merged, analogs, sourceRefs, nil
+}
+
+func (sm *stateMerger) validateDevice(p domain.ParsedDesignation, merged *deviceState) error {
+	dev := sm.toCatalogDevice(p, merged)
+	if probs := catalog.NewEngine(sm.snap).ValidateDevice(&dev); len(probs) > 0 {
+		return probs[0].Err()
+	}
+	return nil
 }
 
 // skippedOrValidated — каноническое сравнение и валидация слитого
 // состояния без записи (фаза чтения): побайтово тот же вход — Skipped;
 // иначе запись (новая либо изменённая) проверяется движком. done=true —
 // исход определён (Skipped либо ошибка валидации), записи не требуется.
-func skippedOrValidated(merger *stateMerger, snap *catalog.Snapshot, p domain.ParsedDesignation,
+func skippedOrValidated(merger *stateMerger, p domain.ParsedDesignation,
 	dev *storage.DeviceRow, cur, merged *deviceState) (Outcome, error, bool) {
-	if dev != nil && sameState(cur, merged) {
+	if dev != nil && dev.System == p.System && sameState(cur, merged) {
 		return OutcomeSkipped, nil, true
 	}
-	catDev := merger.toCatalogDevice(p, merged)
-	engine := catalog.NewEngine(snap)
-	if probs := engine.ValidateDevice(&catDev); len(probs) > 0 {
-		return "", probs[0].Err(), true
+	if err := merger.validateDevice(p, merged); err != nil {
+		return "", err, true
 	}
 	return "", nil, false
 }
@@ -354,48 +335,85 @@ func skippedOrValidated(merger *stateMerger, snap *catalog.Snapshot, p domain.Pa
 // Commit при уже отменённом контексте — sql.Tx тогда не освобождает
 // соединение сам) — откат в defer вызывающего; второго вызывателя
 // без defer быть не должно.
-func skippedOrValidatedCommit(merger *stateMerger, snap *catalog.Snapshot, p domain.ParsedDesignation,
+func skippedOrValidatedCommit(merger *stateMerger, p domain.ParsedDesignation,
 	tx *storage.Tx, dev *storage.DeviceRow, cur, merged *deviceState) (Outcome, error, bool) {
-	if dev != nil && sameState(cur, merged) {
+	if dev != nil && dev.System == p.System && sameState(cur, merged) {
 		if err := tx.Commit(); err != nil {
 			return "", err, true
 		}
 		return OutcomeSkipped, nil, true
 	}
-	catDev := merger.toCatalogDevice(p, merged)
-	engine := catalog.NewEngine(snap)
-	if probs := engine.ValidateDevice(&catDev); len(probs) > 0 {
-		return "", probs[0].Err(), true
+	if err := merger.validateDevice(p, merged); err != nil {
+		return "", err, true
 	}
 	return "", nil, false
 }
 
-// writeUpsert применяет слитое состояние записи в БД (секции целиком)
-// и фиксирует изменение: инкремент data_revision + событие change_events —
-// одной транзакцией (deviceID == 0 — создание, событие op=created; иначе
-// обновление, op=updated; исход Skipped сюда не доходит — каноническое
-// сравнение выполняется раньше, без записи в БД). Инвариант полей:
-// хранимые поля = продукты разбора обозначения ∪ явные классификационные
-// поля (explicit) ∪ производное поле base (для строгих систем — продукт
-// парсера, для записей other — вычисляется по явным series/dev_number
-// слитого состояния): при создании все наборы вставляются; при обновлении
-// перезаписываются — удаляются имена объединения (прошлые хранимые ∪
-// новые продукты ∪ явные поля ∪ base), вставляются новые продукты
-// разбора, действующие явные поля и base (при заданной секции fields
-// устаревшие продукты прежней грамматики удаляются; без секции поля,
-// ставшие явными, сохраняются).
-func (s *DeviceService) writeUpsert(ctx context.Context, tx *storage.Tx, deviceID int64,
-	p domain.ParsedDesignation, in DeviceInput, cur, merged *deviceState,
-	explicit []domain.Field, analogs []resolvedAnalog, sourceRefs []storage.DeviceSourceRef,
+// validateSections проверяет явные поля и имена секций по снимку каталога.
+func validateSections(in DeviceInput, p domain.ParsedDesignation, snap *catalog.Snapshot) ([]domain.Field, error) {
+	// Явные классификационные поля (секция fields): валидация после
+	// разбора — известны класс и система записи.
+	var explicit []domain.Field
+	var err error
+	if in.Fields != nil {
+		explicit, err = validateExplicitFields(p, *in.Fields, snap)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Имена секций — из групп каталога (неизвестная секция — ошибка,
+	// значения не теряются молча).
+	checkSections := func(sections []SectionInput) error {
+		for _, sec := range sections {
+			if _, ok := snap.GroupBySection(sec.Section); !ok {
+				return domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcSectionUnknown, sec.Section)
+			}
+		}
+		return nil
+	}
+	if err := checkSections(in.Sections); err != nil {
+		return nil, err
+	}
+	for _, v := range safeVariants(&in) {
+		if err := checkSections(v.Sections); err != nil {
+			return nil, err
+		}
+	}
+	return explicit, nil
+}
+
+// designationClaims собирает ключи для блокировки в едином порядке.
+// Встречные ссылки на аналоги иначе могут вызвать взаимную блокировку
+// при проверке внешних ключей после смены обозначений.
+func designationClaims(name string, in *DeviceInput) ([]string, error) {
+	claims := []string{name}
+	if in.Analogs != nil {
+		for _, analog := range *in.Analogs {
+			canonical, err := domain.Canonicalize(analog.Designation)
+			if err != nil {
+				return nil, err
+			}
+			claims = append(claims, canonical)
+		}
+	}
+	if in.Synonyms != nil {
+		for _, syn := range *in.Synonyms {
+			canonical, err := domain.Canonicalize(syn.Designation)
+			if err != nil {
+				return nil, err
+			}
+			claims = append(claims, canonical)
+		}
+	}
+	return claims, nil
+}
+
+// writeUpsert применяет секции и фиксирует событие в той же транзакции.
+func writeUpsert(ctx context.Context, tx *storage.Tx, deviceID int64,
+	p domain.ParsedDesignation, in DeviceInput, merged *deviceState,
+	analogs []resolvedAnalog, sourceRefs []storage.DeviceSourceRef,
 	snap *catalog.Snapshot, createOnly bool) error {
 	op := ChangeOpUpdated
-	if deviceID == 0 {
-		op = ChangeOpCreated
-	}
-	var otherBase []domain.Field
-	if p.System == domain.SystemOther {
-		otherBase = append(otherBase, baseFieldOfOther(p, merged.fields))
-	}
 	if deviceID == 0 {
 		id, inserted, err := tx.InsertDevice(ctx, p.Kind, p.System, p.Designation)
 		if err != nil {
@@ -408,45 +426,35 @@ func (s *DeviceService) writeUpsert(ctx context.Context, tx *storage.Tx, deviceI
 				domain.MsgSvcRecordAlreadyExists, p.Designation)
 		}
 		deviceID = id
-		if err := tx.InsertDesignationFields(ctx, deviceID, p.Fields); err != nil {
-			return err
-		}
-		if len(otherBase) > 0 {
-			if err := tx.InsertDesignationFields(ctx, deviceID, otherBase); err != nil {
-				return err
-			}
-		}
-		if len(explicit) > 0 {
-			if err := tx.InsertDesignationFields(ctx, deviceID, explicit); err != nil {
-				return err
-			}
-		}
+		op = ChangeOpCreated
 	} else {
-		keptExplicit := explicit
-		if in.Fields == nil {
-			keptExplicit = cur.fields // секция не задана — явные поля сохраняются
-		}
-		pastNames := append(append([]domain.Field(nil), cur.fields...), keptExplicit...)
-		names := fieldNamesUnion(p.Fields, pastNames)
-		if !slices.Contains(names, domain.FieldBase) {
-			names = append(names, domain.FieldBase)
-		}
-		if err := tx.DeleteDesignationFields(ctx, deviceID, names); err != nil {
+		if err := tx.UpdateDevice(ctx, deviceID, p.System); err != nil {
 			return err
 		}
-		if err := tx.InsertDesignationFields(ctx, deviceID, p.Fields); err != nil {
+		if err := tx.ClearDesignationFields(ctx, deviceID); err != nil {
 			return err
 		}
-		if len(otherBase) > 0 {
-			if err := tx.InsertDesignationFields(ctx, deviceID, otherBase); err != nil {
-				return err
-			}
-		}
-		if len(keptExplicit) > 0 {
-			if err := tx.InsertDesignationFields(ctx, deviceID, keptExplicit); err != nil {
-				return err
-			}
-		}
+	}
+	if err := writeSections(ctx, tx, deviceID, p, in, merged, analogs, sourceRefs, snap); err != nil {
+		return err
+	}
+	if err := tx.RecordChange(ctx, storage.ChangeEvent{Op: string(op), Kind: p.Kind, Designation: p.Designation, DeviceID: deviceID}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// writeSections записывает полный набор полей и заменяет только заданные
+// секции. У существующей записи вызывающий предварительно удаляет поля.
+func writeSections(ctx context.Context, tx *storage.Tx, deviceID int64,
+	p domain.ParsedDesignation, in DeviceInput, merged *deviceState,
+	analogs []resolvedAnalog, sourceRefs []storage.DeviceSourceRef, snap *catalog.Snapshot) error {
+	fields := slices.Concat(p.Fields, merged.fields)
+	if p.System == domain.SystemOther {
+		fields = append(fields, baseFieldOfOther(p, merged.fields))
+	}
+	if err := tx.InsertDesignationFields(ctx, deviceID, fields); err != nil {
+		return err
 	}
 
 	if in.Attributes != nil {
@@ -528,10 +536,7 @@ func (s *DeviceService) writeUpsert(ctx context.Context, tx *storage.Tx, deviceI
 		}
 	}
 
-	if err := tx.RecordChange(ctx, string(op), p.Kind, p.Designation, deviceID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 func condsToStorage(conds []catalog.ConditionValue) []storage.Cond {
@@ -618,9 +623,8 @@ func validateInputShape(in *DeviceInput) error {
 	}
 	if in.Manufacturers != nil {
 		seen := make(map[string]bool, len(*in.Manufacturers))
-		for i, name := range *in.Manufacturers {
+		for _, name := range *in.Manufacturers {
 			trimmed := strings.TrimSpace(name)
-			(*in.Manufacturers)[i] = trimmed
 			if trimmed == "" {
 				return domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcManufacturerEmpty)
 			}
@@ -808,11 +812,18 @@ func (s *DeviceService) Get(ctx context.Context, kind domain.Kind, designation s
 	if err != nil {
 		return nil, false, err
 	}
+	// Между поиском по адресу и сборкой карточки по ID запись может
+	// сменить обозначение. Оба чтения должны видеть один снимок.
+	tx, err := s.app.db.BeginReadOnly(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck — откат транзакции чтения
 	var dev *storage.DeviceRow
 	if kind != "" {
-		dev, err = s.app.db.FindDevice(ctx, kind, canonical)
+		dev, err = tx.FindDevice(ctx, kind, canonical)
 	} else {
-		dev, err = s.app.db.FindDeviceAnyKind(ctx, canonical)
+		dev, err = tx.FindDeviceAnyKind(ctx, canonical)
 	}
 	if err != nil {
 		return nil, false, err
@@ -820,7 +831,7 @@ func (s *DeviceService) Get(ctx context.Context, kind domain.Kind, designation s
 	if dev == nil {
 		return nil, false, nil
 	}
-	cards, err := s.buildCards(ctx, snap, []int64{dev.ID})
+	cards, err := buildCardsTx(ctx, tx, snap, []int64{dev.ID})
 	if err != nil {
 		return nil, false, err
 	}
@@ -895,6 +906,15 @@ func (s *DeviceService) Delete(ctx context.Context, kind domain.Kind, designatio
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+	kinds := []domain.Kind{kind}
+	if kind == "" {
+		kinds = domain.Kinds()
+	}
+	for _, k := range kinds {
+		if err := tx.LockDesignations(ctx, string(k), []string{canonical}); err != nil {
+			return false, err
+		}
+	}
 	var dev *storage.DeviceRow
 	if kind != "" {
 		dev, err = tx.DeleteDeviceByKey(ctx, kind, canonical)
@@ -907,7 +927,7 @@ func (s *DeviceService) Delete(ctx context.Context, kind domain.Kind, designatio
 	if dev == nil {
 		return false, nil
 	}
-	if err := tx.RecordChange(ctx, string(ChangeOpDeleted), dev.Kind, dev.Designation, dev.ID); err != nil {
+	if err := tx.RecordChange(ctx, storage.ChangeEvent{Op: string(ChangeOpDeleted), Kind: dev.Kind, Designation: dev.Designation, DeviceID: dev.ID}); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

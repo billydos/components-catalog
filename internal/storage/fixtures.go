@@ -26,6 +26,7 @@ var ddlFixtures = map[int][]string{
 	16:             ddlStatementsV16(),
 	17:             ddlStatementsV17(),
 	18:             ddlStatementsV18(),
+	19:             ddlStatementsV18(), // Шаг 19 менял только данные.
 }
 
 // replaceStatement возвращает копию среза с одним заменённым оператором —

@@ -108,7 +108,9 @@ func (sqliteDialect) Open(ctx context.Context, cfg Config) (*pools, error) {
 	}
 	// Файл: пул чтения (несколько соединений) + одно выделенное соединение
 	// записи; WAL позволяет читателям не блокироваться писателем.
-	writeDB, err := sql.Open("sqlite", sqlitePragmas(cfg.DSN, busy, true))
+	// Писатель занимает файл до первого SELECT. Иначе после коммита
+	// другого экземпляра переход от чтения к записи даёт SQLITE_BUSY_SNAPSHOT.
+	writeDB, err := sql.Open("sqlite", sqlitePragmas(cfg.DSN, busy, true)+"&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -155,9 +157,8 @@ func (sqliteDialect) MaintainStats(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
-// LockDesignations — no-op: запись идёт через единственное выделенное
-// соединение, транзакции писателя исполняются целиком последовательно —
-// конкурентных заявок обозначений одного класса нет (02-database.md §4).
+// LockDesignations не требует дополнительных блокировок. В памяти
+// соединение одно, а в файле писателей сериализует BEGIN IMMEDIATE.
 func (sqliteDialect) LockDesignations(ctx context.Context, tx *sql.Tx, kind string, designations []string) error {
 	return nil
 }

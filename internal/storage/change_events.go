@@ -23,12 +23,13 @@ import (
 // события: id присваивается вставкой и остаётся плотным курсором при
 // любом числе событий в транзакции и при инкрементах ревизии мимо фида.
 type ChangeEvent struct {
-	ID          int64
-	Revision    int64
-	Op          string // created | updated | deleted — коды задаёт сервисный слой
-	Kind        domain.Kind
-	Designation string
-	DeviceID    int64
+	ID                  int64
+	Revision            int64
+	Op                  string // created | updated | deleted — коды задаёт сервисный слой
+	Kind                domain.Kind
+	Designation         string
+	DeviceID            int64
+	PreviousDesignation string
 }
 
 // RecordChange инкрементирует data_revision и записывает событие изменения
@@ -39,8 +40,7 @@ type ChangeEvent struct {
 // (не выносится за её пределы): SQLite — одно выделенное соединение
 // записи, PostgreSQL — строка schema_meta заблокирована UPDATE до конца
 // транзакции — конкурентный писатель не увидит промежуточное значение.
-func (t *Tx) RecordChange(ctx context.Context, op string, kind domain.Kind,
-	designation string, deviceID int64) error {
+func (t *Tx) RecordChange(ctx context.Context, event ChangeEvent) error {
 	if err := t.bumpRevision(ctx, metaDataRevision); err != nil {
 		return err
 	}
@@ -55,11 +55,11 @@ func (t *Tx) RecordChange(ctx context.Context, op string, kind domain.Kind,
 		return err
 	}
 	_, err = t.exec(ctx, `
-INSERT INTO change_events(revision, op, kind_code, designation, device_id)
-VALUES (@revision, @op, @kind, @designation, @device)`,
+INSERT INTO change_events(revision, op, kind_code, designation, device_id, previous_designation)
+VALUES (@revision, @op, @kind, @designation, @device, NULLIF(@previous, ''))`,
 		map[string]any{
-			"revision": revision, "op": op, "kind": string(kind),
-			"designation": designation, "device": deviceID,
+			"revision": revision, "op": event.Op, "kind": string(event.Kind),
+			"designation": event.Designation, "device": event.DeviceID, "previous": event.PreviousDesignation,
 		})
 	return err
 }
@@ -75,7 +75,7 @@ func (d *DB) LoadChangeEvents(ctx context.Context, after int64, limit int) ([]Ch
 	}
 	defer tx.Rollback() //nolint:errcheck — откат транзакции чтения
 	rows, err := tx.query(ctx, `
-SELECT id, revision, op, kind_code, designation, device_id FROM change_events
+SELECT id, revision, op, kind_code, designation, device_id, COALESCE(previous_designation, '') FROM change_events
 WHERE id > @after
 ORDER BY id
 LIMIT @limit`,
@@ -86,7 +86,7 @@ LIMIT @limit`,
 	var out []ChangeEvent
 	for rows.Next() {
 		var e ChangeEvent
-		if err := rows.Scan(&e.ID, &e.Revision, &e.Op, &e.Kind, &e.Designation, &e.DeviceID); err != nil {
+		if err := rows.Scan(&e.ID, &e.Revision, &e.Op, &e.Kind, &e.Designation, &e.DeviceID, &e.PreviousDesignation); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}

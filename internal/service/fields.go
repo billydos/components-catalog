@@ -21,6 +21,17 @@ import (
 // набор (отсортирован по имени поля — каноническое сравнение состояний
 // и round-trip экспорт).
 
+// carryFields сохраняет явные поля, которые действуют при новом разборе.
+// Продукты прежней грамматики не становятся явными полями.
+func carryFields(fields []domain.Field, old domain.System, p domain.ParsedDesignation, snap *catalog.Snapshot) ([]domain.Field, error) {
+	kept := slices.DeleteFunc(slices.Clone(fields), func(f domain.Field) bool {
+		return domain.ParserFieldKnown(old, p.Kind, f.Name) ||
+			domain.ParserFieldKnown(p.System, p.Kind, f.Name) ||
+			(p.System != domain.SystemOther && domain.OtherFieldKnown(f.Name))
+	})
+	return validateExplicitFields(p, kept, snap)
+}
+
 // validateExplicitFields проверяет и нормализует набор явных полей.
 func validateExplicitFields(p domain.ParsedDesignation, fields []domain.Field,
 	snap *catalog.Snapshot) ([]domain.Field, error) {
@@ -65,6 +76,9 @@ func validateExplicitFields(p domain.ParsedDesignation, fields []domain.Field,
 			}
 			out = append(out, norm)
 			continue
+		}
+		if f.IsNum && f.Name != "assembly" {
+			return nil, domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcFieldTextExpected, f.Name)
 		}
 		switch f.Name {
 		case "material":
@@ -116,7 +130,7 @@ func normalizeOtherField(f domain.Field) (domain.Field, error) {
 		}
 		return domain.TextField(f.Name, s), nil
 	case "dev_number":
-		if !f.IsNum || f.Num <= 0 || f.Num != math.Trunc(f.Num) {
+		if !f.IsNum || f.Num <= 0 || math.IsInf(f.Num, 0) || f.Num != math.Trunc(f.Num) {
 			return domain.Field{}, domain.NewErrorf(domain.CodeValidationFailed,
 				domain.MsgSvcFieldDevNumber)
 		}
@@ -147,26 +161,6 @@ func explicitFieldsOf(stored, parsed []domain.Field) []domain.Field {
 			continue
 		}
 		out = append(out, f)
-	}
-	return out
-}
-
-// fieldNamesUnion — имена полей двух наборов без повторов (список удаления
-// при замене явных полей).
-func fieldNamesUnion(a, b []domain.Field) []string {
-	seen := make(map[string]bool, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, f := range a {
-		if !seen[f.Name] {
-			seen[f.Name] = true
-			out = append(out, f.Name)
-		}
-	}
-	for _, f := range b {
-		if !seen[f.Name] {
-			seen[f.Name] = true
-			out = append(out, f.Name)
-		}
 	}
 	return out
 }

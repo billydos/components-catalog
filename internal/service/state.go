@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/billydos/components-catalog/internal/catalog"
 	"github.com/billydos/components-catalog/internal/domain"
@@ -311,6 +312,9 @@ func (s *stateMerger) merge(cur *deviceState, in *DeviceInput, explicit []domain
 	// Производители: nil — не менять, иначе замена списка.
 	if in.Manufacturers != nil {
 		names := append([]string(nil), *in.Manufacturers...)
+		for i := range names {
+			names[i] = strings.TrimSpace(names[i])
+		}
 		slices.Sort(names)
 		out.manufacturers = names
 	} else {

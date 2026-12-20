@@ -99,11 +99,11 @@ type SourcesPage struct {
 	Offset int
 }
 
-// DeviceInput — запись наполнения для Upsert. Семантика секций
+// DeviceInput задаёт данные для Upsert и Rename. Семантика секций
 // (docs/plan/01-architecture.md §2.4): отсутствует (nil) — не менять; задана —
 // заменить целиком; пустой непустой-nil срез/[] — очистить; ошибка в любом
 // значении секции — запись не применяется вовсе. System/Kind необязательны
-// (автодетект; Kind обязателен для other). Fields — явные классификацион-
+// (автодетект; Kind обязателен для other и Rename). Fields — явные классификацион-
 // ные поля (material/subclass/adjustment/category/assembly): допустимы
 // только те, что парсер системы записи не устанавливает сам, и только
 // применимые к классу (проверка — сервисным слоем после разбора).
@@ -263,6 +263,7 @@ type CardSource struct {
 // (исходящие и встречные — docs/plan/02-database.md §6), исторические
 // названия (синонимы — план 03 §9) и источники данных (план 03 §13).
 type Card struct {
+	Version       int64 // Версия записи с единицы. Пропущенный upsert её сохраняет.
 	ID            int64
 	Kind          domain.Kind
 	System        domain.System

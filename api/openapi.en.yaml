@@ -581,6 +581,110 @@ paths:
           $ref: "#/components/responses/InternalError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+  /api/v1/components/id/{id}/rename:
+    post:
+      tags: [components]
+      operationId: components_rename
+      summary: Record rename within a kind
+      description: |
+        Renaming a record preserves its ID and kind. The path parameter
+        `id` identifies the source record. The query parameters `kind`,
+        `designation`, and `version` specify the expected kind, canonical
+        designation, and record version. The `designation` value can
+        contain a URL-encoded `/`.
+
+        The `name` field in the request body specifies the new designation.
+        Its canonical form must differ from the current designation.
+        The `system` field specifies the designation system, such as
+        `gost` or `other`. If `system` is absent, the service detects
+        the system automatically.
+
+        Sections follow the same rules as in `PUT`. An absent or `null`
+        section retains its data. When the system changes, only explicit
+        fields that the new system allows carry over. Incoming links to
+        the record remain intact regardless of the request body.
+
+        The previous designation becomes a synonym only if the request
+        lists it in `synonyms`. A record’s own synonym can become its
+        primary designation if the same request replaces the synonym
+        list and excludes that designation.
+
+        In a single transaction, the service parses the new designation,
+        applies the sections, and updates the data for search and type
+        grouping. On error, the service rolls back all changes and emits
+        no event.
+
+        The response contains the updated card. The fields `card.kind` and
+        `previous_designation` identify the previous address. The change feed
+        contains one `updated` event with both designations and the same ID.
+
+        Repeating a successful request returns `409` with code
+        `record_conflict` while the record with that ID exists. If the
+        response is lost, `GET /api/v1/components/id/{id}` returns the
+        current designation and version.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+        - {name: kind, in: query, required: true, schema: {type: string}, example: transistor}
+        - {name: designation, in: query, required: true, schema: {type: string}, example: ЭП328А-2}
+        - {name: version, in: query, required: true, schema: {type: integer, format: int64, minimum: 1}}
+        - $ref: "#/components/parameters/AcceptLanguage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DeviceRecord"}
+            example: {name: 3П328А-2, system: gost}
+      responses:
+        "200":
+          description: Updated card and previous designation.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RenameResponse"}
+        "400":
+          description: |
+            A required parameter is missing, a value is invalid, or the
+            query contains duplicate or unknown keys. A malformed body,
+            including a section of the wrong type, yields `invalid_import_file`.
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: |
+            No record exists with the specified ID (`not_found`).
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409":
+          description: |
+            The service returns `record_conflict` if the record’s kind,
+            designation, or version differs from the query parameters.
+            It returns `already_exists` if a record or synonym occupies
+            the new designation. The operation never overwrites another record.
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "422":
+          description: |
+            The canonical designation is unchanged, the new designation does not match the kind or system, or a section fails validation.
+          headers:
+            Vary:
+              $ref: "#/components/headers/VaryLanguage"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
   /api/v1/components/{kind}/{designation}:
     get:
       tags: [components]
@@ -619,12 +723,14 @@ paths:
       operationId: components_put
       summary: Record upsert with section semantics
       description: |
-        The request body is a fill record: `name`/`system` and
-        sections. The `name` field must match the path `designation`,
-        otherwise the request fails with `422`
-        `designation_mismatch`. The kind is set by the path and
-        overrides autodetect — this is how records of system `other`
-        are created.
+        The path determines the kind and canonical designation. Both
+        the canonical form of `name` and the result of parsing it in the
+        selected system must match the path designation. A mismatch
+        returns `422 designation_mismatch`. For example, JIS requires
+        the full designation `2SC1815` in both the path and the body.
+        The `system` field defaults to automatic detection. A system
+        change updates the parsed fields and increments the record version
+        even when all sections are omitted.
 
         Outcomes:
 
@@ -1383,9 +1489,17 @@ components:
           type: string
     Card:
       type: object
-      required: [id, kind, kind_name, system, system_name, designation, fields, attributes, groups, variants, manufacturers, analogs, backlinks, synonyms, sources]
+      required: [id, version, kind, kind_name, system, system_name, designation, fields, attributes, groups, variants, manufacturers, analogs, backlinks, synonyms, sources]
       properties:
         id: {type: integer, format: int64}
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+          description: |
+            The initial record version is 1. Each update or rename
+            increments it by one. A `Skipped` outcome and changes to
+            other records leave the version unchanged.
         kind: {type: string}
         kind_name: {type: string}
         system: {type: string}
@@ -1428,6 +1542,12 @@ components:
     Outcome:
       type: string
       enum: [Added, UpdatedExisting, Skipped]
+    RenameResponse:
+      type: object
+      required: [previous_designation, card]
+      properties:
+        previous_designation: {type: string}
+        card: {$ref: "#/components/schemas/Card"}
     UpsertResponse:
       type: object
       required: [outcome, card]
@@ -1615,6 +1735,12 @@ components:
         kind: {type: string, description: The record's kind code.}
         designation: {type: string, description: Canonical designation.}
         device_id: {type: integer, format: int64, description: Stable record id.}
+        previous_designation:
+          type: string
+          description: |
+            This field holds the previous canonical designation and appears
+            only in the `updated` event for a rename. The `designation` field
+            holds the new designation.
     ChangesResponse:
       type: object
       required: [events, data_revision]
@@ -1672,18 +1798,18 @@ components:
           required: [name]
           properties:
             name: {type: string, description: Designation.}
-            system: {type: string, description: "Designation system. Mandatory for `other`."}
+            system: {type: [string, "null"], description: "Designation system. Mandatory for `other`."}
             fields:
-              type: object
+              type: [object, "null"]
               description: |
                 Explicit classification fields: a “field code →
                 dictionary value” object. The `assembly` field takes
                 a number 0 or 1. The section sets only the fields that the record's
                 designation-system parser does not set itself, and
                 only those applicable to the kind. Replaced wholesale.
-              additionalProperties: {oneOf: [{type: string}, {type: number}]}
+              additionalProperties: {type: [string, number, "null"]}
             attributes:
-              type: object
+              type: [object, "null"]
               description: |
                 Attribute code → value: a string, an array of strings
                 for text_list attributes, a number, or a boolean. A
@@ -1696,13 +1822,13 @@ components:
                 mandatory. An unknown or repeated language code and
                 an empty text are errors.
             manufacturers:
-              type: array
+              type: [array, "null"]
               items: {type: string}
             variants:
-              type: array
+              type: [array, "null"]
               items: {$ref: "#/components/schemas/DeviceVariant"}
             analogs:
-              type: array
+              type: [array, "null"]
               description: |
                 Outgoing directed analog links: designations of the
                 same kind or objects with a note on the nature of the
@@ -1721,7 +1847,7 @@ components:
                       name: {type: string}
                       note: {type: string}
             synonyms:
-              type: array
+              type: [array, "null"]
               description: |
                 Historical names of the record. A synonym designation
                 is not a record: find and search (`q=`) resolve it to
@@ -1741,7 +1867,7 @@ components:
                       yearFrom: {type: integer}
                       yearTo: {type: integer}
             sources:
-              type: array
+              type: [array, "null"]
               description: |
                 References to the record's data sources: registry code
                 strings or objects with a code and a location note.
@@ -1762,7 +1888,7 @@ components:
       properties:
         label: {type: string}
         attributes:
-          type: object
+          type: [object, "null"]
           description: |
             Attribute code → variant value: construction features
             that differ across variants. The value shape is a string,

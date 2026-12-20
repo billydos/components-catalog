@@ -2047,3 +2047,45 @@ func TestExportSkipsUnparseableRecordFields(t *testing.T) {
 		t.Fatalf("система неразбираемой записи: %v", sysVal)
 	}
 }
+
+type exportWriterFunc func([]byte) (int, error)
+
+func (fn exportWriterFunc) Write(data []byte) (int, error) { return fn(data) }
+
+func TestExportConcurrentRename(t *testing.T) {
+	ctx := t.Context()
+	app := openApp(t, memoryConfig)
+	svc := app.Services().Devices
+	kind := domain.KindTransistor
+	input := func(name string) service.DeviceInput {
+		return service.DeviceInput{Name: name, Kind: kind, System: domain.SystemOther}
+	}
+	if _, err := svc.Create(ctx, input("ZZZ")); err != nil {
+		t.Fatal(err)
+	}
+	original := mustCard(t, app, "ZZZ")
+	for i := range 200 {
+		in := input(fmt.Sprintf("A%03d", i))
+		if i == 0 {
+			in.Analogs = &[]service.AnalogInput{{Designation: original.Designation}}
+		}
+		if _, err := svc.Create(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renamed := false
+	writer := exportWriterFunc(func(data []byte) (int, error) {
+		if !renamed {
+			src := service.RenameSource{ID: original.ID, Designation: original.Designation, Version: original.Version}
+			if _, err := svc.Rename(ctx, src, input("YYY")); err != nil {
+				t.Fatal(err)
+			}
+			renamed = true
+		}
+		return len(data), nil
+	})
+	err := New(app).Export(ctx, writer, FormatNDJSON, &kind)
+	if de, ok := domain.AsError(err); !ok || de.MsgID != domain.MsgImportExportChanged {
+		t.Fatalf("ожидался конфликт экспорта, получено %v", err)
+	}
+}

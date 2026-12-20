@@ -225,6 +225,7 @@ func runSuite(t *testing.T, factory configFactory) {
 	t.Run("fields rewrite on update", func(t *testing.T) { suiteFieldsRewriteOnUpdate(t, factory) })
 	t.Run("revisions", func(t *testing.T) { suiteRevisions(t, factory) })
 	t.Run("change feed", func(t *testing.T) { suiteChangeFeed(t, factory) })
+	t.Run("rename", func(t *testing.T) { suiteRename(t, factory) })
 	t.Run("parameter stats", func(t *testing.T) { suiteParameterStats(t, factory) })
 	t.Run("catalog import", func(t *testing.T) { suiteCatalogImport(t, factory) })
 	t.Run("classification fields", func(t *testing.T) { suiteClassificationFields(t, factory) })
