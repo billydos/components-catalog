@@ -25,7 +25,7 @@ func (svc *DeviceService) Rename(ctx context.Context, src RenameSource, in Devic
 	return card, err
 }
 
-// RenameWithSnapshot возвращает вместе с карточкой снимок каталога,
+// RenameWithSnapshot возвращает вместе с карточкой копию снимка каталога,
 // по которому собрана карточка в транзакции переименования.
 func (svc *DeviceService) RenameWithSnapshot(ctx context.Context, src RenameSource, in DeviceInput) (*Card, *catalog.Snapshot, error) {
 	if src.ID <= 0 || src.Version <= 0 {
@@ -136,7 +136,7 @@ func (svc *DeviceService) RenameWithSnapshot(ctx context.Context, src RenameSour
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
-	return cards[0], snap, nil
+	return cards[0], snap.Clone(), nil
 }
 
 // checkRenameTarget допускает перенос на собственный синоним только

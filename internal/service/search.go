@@ -18,11 +18,14 @@ type CatalogService struct {
 	app *App
 }
 
-// Snapshot возвращает актуальный снимок каталога (кэш с проверкой
-// catalog_revision на каждом обращении — смена каталога другим процессом
-// видна без перезапуска).
+// Snapshot возвращает отдельную копию актуального каталога. При подготовке
+// входа Import изменения вложенных полей не должны затрагивать кэш.
 func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error) {
-	return s.app.cache.Snapshot(ctx)
+	snap, err := s.app.cache.Snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return snap.Clone(), nil
 }
 
 // Import применяет каталог upsert'ом по коду после валидации метасхемы
@@ -31,7 +34,8 @@ func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error
 // целиком по строке; незаданные (нулевые) sort_order и пустые градации
 // priority существующих строк сохраняются из снимка; привязки систем
 // и правил к классам — только добавление; непустой список проблем — отказ
-// целиком). Возвращает true,
+// целиком). Изменение не должно нарушать проверку сохранённых значений
+// записей и исполнений. Возвращает true,
 // если каталог изменился: запись и инкремент catalog_revision атомарны
 // в той же транзакции, повторный импорт идентичного каталога ничего
 // не пишет и ревизию не двигает (идемпотентность, как Skipped у записей
@@ -42,7 +46,27 @@ func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error
 // и замене названия требуется name.en (CheckImportNames). Полноту
 // названий при сидировании проверяет тест.
 func (s *CatalogService) Import(ctx context.Context, in catalog.Input) (bool, error) {
-	return s.importCatalog(ctx, in, catalogImportFill)
+	return s.ImportWithOptions(ctx, in, CatalogImportOptions{})
+}
+
+// CatalogWarning описывает подтверждённое изменение смысла сохранённых значений.
+type CatalogWarning = catalog.Problem
+
+// CatalogImportOptions задаёт параметры одного импорта. По умолчанию
+// изменение подразумеваемых условий и единиц требует подтверждения.
+type CatalogImportOptions struct {
+	// Force разрешает только смену подразумеваемых условий и единиц
+	// без пересчёта значений. Все проверки валидации сохраняются.
+	Force bool
+	// OnWarning вызывается синхронно после успешной фиксации каталога
+	// для каждого предупреждения. При nil уведомления отключены.
+	OnWarning func(CatalogWarning)
+}
+
+// ImportWithOptions применяет каталог как Import с явными параметрами.
+// При отказе или отсутствии изменений возвращает false.
+func (svc *CatalogService) ImportWithOptions(ctx context.Context, in catalog.Input, opts CatalogImportOptions) (bool, error) {
+	return svc.importCatalog(ctx, in, catalogImportFill, opts)
 }
 
 // catalogImportMode — режим импорта каталога: применяется ли правило
@@ -57,8 +81,19 @@ const (
 	catalogImportSeed
 )
 
+// prepareCatalog проверяет исходный вход до добавления пустых групп
+// для удаления названий выбывших enum-значений. Ошибки метасхемы
+// предшествуют проверке обязательных названий.
+func prepareCatalog(cur *catalog.Snapshot, in catalog.Input, mode catalogImportMode) (*catalog.Snapshot, []catalog.Problem) {
+	out, problems := catalog.ApplyCatalog(cur, in)
+	if len(problems) == 0 && mode == catalogImportFill {
+		problems = catalog.CheckImportNames(cur, in)
+	}
+	return out, problems
+}
+
 // importCatalog — общий путь импорта каталога (режимы — catalogImportMode).
-func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mode catalogImportMode) (bool, error) {
+func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mode catalogImportMode, opts CatalogImportOptions) (bool, error) {
 	for {
 		cur, err := s.app.cache.Snapshot(ctx)
 		if err != nil {
@@ -67,18 +102,9 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 		if mode == catalogImportSeed && len(cur.Kinds) != 0 {
 			return false, nil
 		}
-		// Проверяем исходный вход до добавления пустых групп для удаления
-		// названий выбывших enum-значений.
-		out, problems := catalog.ApplyCatalog(cur, in)
+		out, problems := prepareCatalog(cur, in, mode)
 		if len(problems) > 0 {
 			return false, problems[0].Err()
-		}
-		// Правило названий — после метасхемы: структурно негодный вход
-		// отвергается со своими нарушениями.
-		if mode == catalogImportFill {
-			if problems := catalog.CheckImportNames(cur, in); len(problems) > 0 {
-				return false, problems[0].Err()
-			}
 		}
 		if catalog.RowsEqual(cur, out) {
 			rev, err := s.app.db.CatalogRevision(ctx)
@@ -90,7 +116,7 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 			}
 			continue
 		}
-		changed, err := s.writeCatalog(ctx, cur.Revision, catalog.FillDefaults(cur, in))
+		changed, err := s.writeCatalog(ctx, cur, out, catalog.FillDefaults(cur, in), opts)
 		if err != nil {
 			return false, err
 		}
@@ -103,15 +129,22 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 
 // writeCatalog проверяет ревизию первым оператором транзакции. При конфликте
 // освобождает соединение до повторного чтения снимка (важно для SQLite).
-func (s *CatalogService) writeCatalog(ctx context.Context, revision int64, filled catalog.Input) (bool, error) {
+func (s *CatalogService) writeCatalog(ctx context.Context, cur, out *catalog.Snapshot, filled catalog.Input, opts CatalogImportOptions) (bool, error) {
 	tx, err := s.app.db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
-	ok, err := tx.TryBumpCatalogRevision(ctx, revision)
+	ok, err := tx.TryBumpCatalogRevision(ctx, cur.Revision)
 	if err != nil || !ok {
 		return false, err
+	}
+	problems, warnings, err := checkStoredValues(ctx, tx, cur, out, opts)
+	if err != nil {
+		return false, err
+	}
+	if len(problems) > 0 {
+		return false, problems[0].Err()
 	}
 	if err := tx.WriteCatalog(ctx, filled); err != nil {
 		return false, err
@@ -119,6 +152,7 @@ func (s *CatalogService) writeCatalog(ctx context.Context, revision int64, fille
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	opts.notify(warnings)
 	return true, nil
 }
 

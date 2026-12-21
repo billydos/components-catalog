@@ -70,6 +70,10 @@ type Dialect interface {
 	// записи; вызов — по факту записи (importer), не на каждом открытии.
 	MaintainStats(ctx context.Context, db *sql.DB) error
 
+	// ForShare возвращает окончание SELECT для разделяемой блокировки
+	// строки до конца транзакции записи.
+	ForShare() string
+
 	// LockDesignations сериализует конкурентные заявки обозначений одного
 	// класса (создание записи устройства, заявка исторического названия)
 	// до конца транзакции: проверки уникальности синонимов (D11) —
@@ -173,7 +177,9 @@ func (d *DB) MaintainStats(ctx context.Context) error {
 
 // Begin открывает явную транзакцию записи (единственный путь DML).
 func (d *DB) Begin(ctx context.Context) (*Tx, error) {
-	tx, err := d.writes.BeginTx(ctx, nil)
+	// После ожидания блокировки ревизии следующий SELECT должен видеть
+	// записи завершившегося писателя независимо от настроек PostgreSQL.
+	tx, err := d.writes.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}

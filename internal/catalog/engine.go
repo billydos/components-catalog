@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,9 @@ import (
 // одновременного использования несколькими горутинами.
 type Engine struct {
 	snap *Snapshot
+	// При сравнении каталогов деактивация допустима. Даже прежняя
+	// ошибка применимости не должна скрывать новые нарушения.
+	checkStored bool
 }
 
 // NewEngine создаёт движок валидации над снимком каталога.
@@ -44,8 +48,12 @@ func (e *Engine) ValidateDevice(d *Device) []Problem {
 			probs = append(probs, ruleProblem(domain.MsgEngineKindNoVariants, string(d.Kind)))
 		}
 		for i := range d.Variants {
+			start := len(probs)
 			probs = append(probs, e.validateValues(d.Kind, d.Variants[i].Values)...)
 			probs = append(probs, e.validateAttributes(d.Kind, d.Variants[i].Attributes)...)
+			for j := start; j < len(probs); j++ {
+				probs[j].variant = i + 1
+			}
 		}
 	}
 	probs = append(probs, e.runKindRules(d)...)
@@ -86,14 +94,16 @@ func (e *Engine) validateAttributes(kind domain.Kind, vals []AttributeValue) []P
 			probs = append(probs, Problemf(domain.CodeUnknownAttribute, domain.MsgEngineAttrUnknown, av.Attribute))
 			continue
 		}
-		if !a.Active {
+		if !a.Active && !e.checkStored {
 			probs = append(probs, Problemf(domain.CodeValidationFailed, domain.MsgEngineAttrInactive, a.Code))
 			continue
 		}
 		if !a.AppliesTo(kind) {
 			probs = append(probs, Problemf(domain.CodeAttributeNotApplicable, domain.MsgEngineAttrNotApplicable,
 				a.Code, string(kind)))
-			continue
+			if !e.checkStored {
+				continue
+			}
 		}
 		probs = append(probs, checkAttrValue(a, av)...)
 		if a.ValidationRule != "" && !slices.Contains(ruleCodes, a.ValidationRule) {
@@ -229,6 +239,9 @@ func attrProblem(id domain.MsgID, args ...any) []Problem {
 
 // checkAttrScalar — скалярные типы (enum, bool, int, number).
 func checkAttrScalar(a *AttributeDef, av AttributeValue) []Problem {
+	if av.Num != nil && !finite(*av.Num) {
+		return attrProblem(domain.MsgEngineAttrFinite, a.Code)
+	}
 	switch a.Type {
 	case AttrEnum:
 		if av.Text == nil {
@@ -276,14 +289,16 @@ func (e *Engine) validateValues(kind domain.Kind, vals []ParameterValue) []Probl
 			probs = append(probs, Problemf(domain.CodeUnknownParameter, domain.MsgEngineParamUnknown, v.Parameter))
 			continue
 		}
-		if !p.Active {
+		if !p.Active && !e.checkStored {
 			probs = append(probs, Problemf(domain.CodeValidationFailed, domain.MsgEngineParamInactive, p.Code))
 			continue
 		}
 		if !p.AppliesTo(kind) {
 			probs = append(probs, Problemf(domain.CodeParameterNotApplicable, domain.MsgEngineParamNotApplicable,
 				p.Code, string(kind)))
-			continue
+			if !e.checkStored {
+				continue
+			}
 		}
 		// Секция значения обязательна и принадлежит группе параметра:
 		// пустая секция — не «без проверки», а несоответствие (значения
@@ -296,13 +311,21 @@ func (e *Engine) validateValues(kind domain.Kind, vals []ParameterValue) []Probl
 			probs = append(probs, Problemf(domain.CodeValidationFailed, domain.MsgEngineParamWrongSection,
 				p.Code, v.Section, want))
 		}
+		start := len(probs)
 		probs = append(probs, checkValueShape(p, v)...)
-		probs = append(probs, e.checkValueConditions(p, v)...)
+		conditions := e.checkValueConditions(p, v)
+		for j := range conditions {
+			conditions[j].conditions = conditionKey(v.Conditions)
+		}
+		probs = append(probs, conditions...)
 		key := valueKey(p, v)
 		if seen[key] {
 			probs = append(probs, Problemf(domain.CodeValidationFailed, domain.MsgEngineParamDuplicate, p.Code))
 		} else {
 			seen[key] = true
+		}
+		for j := start; j < len(probs); j++ {
+			probs[j].value = i + 1
 		}
 		if p.ValidationRule != "" && !slices.Contains(ruleCodes, p.ValidationRule) {
 			ruleCodes = append(ruleCodes, p.ValidationRule)
@@ -318,6 +341,12 @@ func (e *Engine) validateValues(kind domain.Kind, vals []ParameterValue) []Probl
 	return probs
 }
 
+// finite исключает числа, которые нельзя сохранить без потерь в обеих
+// СУБД и экспортировать в JSON. В частности, SQLite заменяет NaN на NULL.
+func finite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
 // checkValueShape — форма значения по value_type параметра
 // (docs/plan/03-data-model.md §6): exact → value; at_least → min
 // (необязательная верхняя граница max); at_most → max; range → min и max;
@@ -331,6 +360,10 @@ func checkValueShape(p *ParameterDef, v *ParameterValue) []Problem {
 	}
 	numKey := func(key string, val *float64) {
 		if val == nil {
+			return
+		}
+		if !finite(*val) {
+			add(domain.MsgValueKeyFinite, p.Code, key)
 			return
 		}
 		if *val <= 0 && !p.AllowNegative {
@@ -464,6 +497,10 @@ func (e *Engine) checkValueConditions(p *ParameterDef, v *ParameterValue) []Prob
 	unique := make([]ConditionValue, 0, len(v.Conditions))
 	unknown := false
 	for _, cv := range v.Conditions {
+		if !finite(cv.Value) {
+			add(domain.MsgCondFinite, p.Code, cv.Condition)
+			continue
+		}
 		if _, dup := conds[cv.Condition]; dup {
 			add(domain.MsgCondDuplicate, p.Code, cv.Condition)
 			continue
@@ -600,12 +637,7 @@ func (e *Engine) kindAllowsVariants(kind domain.Kind) bool {
 // «параметр + одинаковые условия» (docs/plan/02-database.md §2.3).
 // Enum-параметры многозначны (ряды номиналов): ключ включает значение.
 func valueKey(p *ParameterDef, v *ParameterValue) string {
-	parts := make([]string, 0, len(v.Conditions))
-	for _, c := range v.Conditions {
-		parts = append(parts, c.Condition+"="+strconv.FormatFloat(c.Value, 'g', -1, 64))
-	}
-	slices.Sort(parts)
-	key := v.Parameter + "|" + strings.Join(parts, ";")
+	key := v.Parameter + "|" + conditionKey(v.Conditions)
 	if p.ValueType == ValueEnum && v.Text != nil {
 		key += "|" + *v.Text
 	}
@@ -615,4 +647,21 @@ func valueKey(p *ParameterDef, v *ParameterValue) string {
 // formatNum — компактная запись числа для сообщений (целое — без точки).
 func formatNum(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func conditionKey(conditions []ConditionValue) string {
+	parts := make([]string, 0, len(conditions))
+	for _, c := range conditions {
+		if c.Value == 0 {
+			c.Value = 0 // Убираем знак у -0, как при числовом сравнении условий.
+		}
+		code := c.Condition
+		// Введённый файлом код может содержать разделители ключа.
+		if strings.ContainsAny(code, `=;|{}"`) {
+			code = strconv.Quote(code)
+		}
+		parts = append(parts, code+"="+strconv.FormatFloat(c.Value, 'g', -1, 64))
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ";")
 }

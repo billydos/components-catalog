@@ -232,22 +232,28 @@ func readRevisions(ctx context.Context, q queryer) (catalog, data int64, err err
 // CatalogRevision возвращает catalog_revision — проверка кэша каталога на
 // каждом обращении к сервисам (единственный SELECT schema_meta).
 func (d *DB) CatalogRevision(ctx context.Context) (int64, error) {
-	return catalogRevision(ctx, d.reads)
+	return catalogRevision(ctx, d.reads, "")
 }
 
 // CatalogRevision в текущей транзакции — перепроверка свежести снимка,
 // по которому валидировалась запись (валидированное = записанному).
 func (t *Tx) CatalogRevision(ctx context.Context) (int64, error) {
-	return catalogRevision(ctx, t.tx)
+	// Пока писатель применяет проверенные значения, импорт каталога
+	// не может зарезервировать следующую ревизию и пропустить эти значения.
+	suffix := ""
+	if !t.readOnly {
+		suffix = t.dialect.ForShare()
+	}
+	return catalogRevision(ctx, t.tx, suffix)
 }
 
 // catalogRevision читает catalog_revision одним SELECT schema_meta —
 // из пула чтения или внутри транзакции чтения снимка каталога
 // (ревизия и определения — одно согласованное чтение).
-func catalogRevision(ctx context.Context, q queryer) (int64, error) {
+func catalogRevision(ctx context.Context, q queryer, suffix string) (int64, error) {
 	var value string
 	err := queryRowContext(ctx, q,
-		`SELECT value FROM schema_meta WHERE key = @key`,
+		`SELECT value FROM schema_meta WHERE key = @key`+suffix,
 		map[string]any{"key": metaCatalogRevision}).Scan(&value)
 	if err != nil {
 		return 0, err

@@ -117,53 +117,13 @@ func (s *stateMerger) loadState(ctx context.Context, tx *storage.Tx, deviceID in
 		return nil, err
 	}
 
-	st := &deviceState{
-		groupValues:   make(map[string][]stateValue),
-		manufacturers: manufacturers,
-		fields:        explicitFieldsOf(storedFields, p.Fields),
-	}
-	for _, a := range attrs {
-		// Форма значения — по типу атрибута каталога (attrValueOf).
-		st.attributes = append(st.attributes, attrValueOf(s.snap, a))
-	}
-	st.variants = make([]stateVariant, 0, len(variants))
-	byVariant := make(map[int64]int, len(variants))
-	for _, v := range variants {
-		byVariant[v.ID] = len(st.variants)
-		st.variants = append(st.variants, stateVariant{Label: v.Label})
-	}
-	// Атрибуты исполнений — форма значения по типу атрибута каталога,
-	// как у атрибутов записи (варианты уже прочитаны — ids локальные).
 	vattrRows, err := tx.LoadVariantAttributesByIDs(ctx, variantIDsOf(variants))
 	if err != nil {
 		return nil, err
 	}
-	for vid, rows := range vattrRows {
-		idx, ok := byVariant[vid]
-		if !ok {
-			continue
-		}
-		for _, a := range rows {
-			st.variants[idx].Attributes = append(st.variants[idx].Attributes, attrValueOf(s.snap, a))
-		}
-	}
-	for _, vr := range values {
-		if vr.VariantID != nil {
-			idx, ok := byVariant[*vr.VariantID]
-			if !ok {
-				continue
-			}
-			sv := toStateValue(vr.Value)
-			sv.Section = s.sectionOf(vr.Value.Parameter)
-			st.variants[idx].Values = append(st.variants[idx].Values, sv)
-			continue
-		}
-		group := ""
-		if p, ok := s.snap.Parameter(vr.Value.Parameter); ok {
-			group = p.Group
-		}
-		st.groupValues[group] = append(st.groupValues[group], toStateValue(vr.Value))
-	}
+	st := s.valueState(attrs, values, variants, vattrRows)
+	st.manufacturers = manufacturers
+	st.fields = explicitFieldsOf(storedFields, p.Fields)
 	st.analogs = make([]stateAnalog, 0, len(analogs))
 	for _, a := range analogs {
 		st.analogs = append(st.analogs, stateAnalog{Designation: a.Designation, Note: a.Note})
@@ -186,6 +146,45 @@ func (s *stateMerger) loadState(ctx context.Context, tx *storage.Tx, deviceID in
 		st.sources = append(st.sources, stateSource{Code: l.Code, Note: l.Note})
 	}
 	return st, nil
+}
+
+// valueState собирает значения записи и исполнений для валидации при
+// обновлении записи и при изменении каталога.
+func (sm *stateMerger) valueState(attrs []storage.AttrRow, values []storage.ValueRow,
+	variants []storage.VariantRow, vattrRows map[int64][]storage.AttrRow) *deviceState {
+	st := &deviceState{groupValues: make(map[string][]stateValue)}
+	for _, a := range attrs {
+		// Форма значения — по типу атрибута каталога (attrValueOf).
+		st.attributes = append(st.attributes, attrValueOf(sm.snap, a))
+	}
+	st.variants = make([]stateVariant, 0, len(variants))
+	byVariant := make(map[int64]int, len(variants))
+	for _, v := range variants {
+		byVariant[v.ID] = len(st.variants)
+		variant := stateVariant{Label: v.Label}
+		for _, a := range vattrRows[v.ID] {
+			variant.Attributes = append(variant.Attributes, attrValueOf(sm.snap, a))
+		}
+		st.variants = append(st.variants, variant)
+	}
+	for _, vr := range values {
+		if vr.VariantID != nil {
+			idx, ok := byVariant[*vr.VariantID]
+			if !ok {
+				continue
+			}
+			sv := toStateValue(vr.Value)
+			sv.Section = sm.sectionOf(vr.Value.Parameter)
+			st.variants[idx].Values = append(st.variants[idx].Values, sv)
+			continue
+		}
+		group := ""
+		if p, ok := sm.snap.Parameter(vr.Value.Parameter); ok {
+			group = p.Group
+		}
+		st.groupValues[group] = append(st.groupValues[group], toStateValue(vr.Value))
+	}
+	return st
 }
 
 func toStateValue(v storage.ParamValue) stateValue {

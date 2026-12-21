@@ -154,75 +154,49 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 		return "", err
 	}
 
-	// Фаза записи — атомарная транзакция записи: состояние перечитывается
-	// (между фазами мог писать конкурент), валидация повторяется по
-	// текущему состоянию. Свежесть снимка валидации перепроверяется
-	// ревизией в самой транзакции: при дрейфе транзакция откатывается,
-	// снимок обновляется из кэша ВНЕ соединения записи (DB-чтение внутри
-	// Tx самоблокируется на :memory:/MaxOpen=1 — db.go) и попытка
-	// повторяется по свежему снимку; коды групп стабильны (каталог
-	// эволюционирует добавлением и деактивацией), слитое состояние
-	// пересобирать не нужно. Повторный дрейф — гонка ничтожного окна:
-	// попытка продолжается с текущим снимком.
-	for attempt := 0; ; attempt++ {
-		outcome, retry, err := func() (Outcome, bool, error) {
-			tx, err := s.app.db.Begin(ctx)
-			if err != nil {
-				return "", false, err
-			}
-			// Откат в defer закрывает транзакцию на любом выходе итерации
-			// (ошибка применения, гонка createOnly, дрейф ревизии); после
-			// Commit безопасен — ErrTxDone. Открытая транзакция не покидает
-			// итерацию: единственное соединение записи SQLite и блокировки
-			// postgres не застревают после сбоя посреди записи.
-			defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
-			// Сериализация заявок обозначений — до всех проверок чтением
-			// этой транзакции (postgresql — advisory lock до конца
-			// транзакции; sqlite — no-op).
-			if err := tx.LockDesignations(ctx, string(p.Kind), claims); err != nil {
-				return "", false, err
-			}
-			dev, cur, merged, analogs, sourceRefs, err := s.readMerged(ctx, tx, merger, p, &in, explicit, pending)
-			if err != nil {
-				return "", false, err
-			}
-			if snapOverride == nil {
-				rev, rerr := tx.CatalogRevision(ctx)
-				if rerr != nil {
-					return "", false, rerr
-				}
-				if rev != snap.Revision && attempt == 0 {
-					// Снимок обновляется вне соединения записи после
-					// отката итерации: DB-чтение внутри Tx самоблокируется
-					// на :memory:/MaxOpen=1 (db.go).
-					return "", true, nil
-				}
-				// Повторный дрейф (вторая попытка уже на свежем снимке) —
-				// гонка ничтожного окна, продолжаем с текущим снимком.
-			}
-			if dev != nil && createOnly {
-				return "", false, domain.NewErrorf(domain.CodeAlreadyExists,
-					domain.MsgSvcRecordAlreadyExists, p.Designation)
-			}
-			if out, err, done := skippedOrValidatedCommit(merger, p, tx, dev, cur, merged); done {
-				return out, false, err
-			}
-			if dev == nil {
-				return OutcomeAdded, false, writeUpsert(ctx, tx, 0, p, in, merged, analogs, sourceRefs, snap, createOnly)
-			}
-			return OutcomeUpdatedExisting, false, writeUpsert(ctx, tx, dev.ID, p, in, merged, analogs, sourceRefs, snap, false)
-		}()
-		if retry {
-			fresh, ferr := s.app.cache.Snapshot(ctx)
-			if ferr != nil {
-				return "", ferr
-			}
-			snap = fresh
-			merger = &stateMerger{snap: snap}
-			continue
-		}
-		return outcome, err
+	// Фаза записи удерживает ревизию каталога до фиксации. Если между
+	// фазами каталог изменился, читаем его в этой же транзакции.
+	tx, err := s.app.db.Begin(ctx)
+	if err != nil {
+		return "", err
 	}
+	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+	// Сериализация заявок обозначений — до всех проверок чтением
+	// этой транзакции (postgresql — advisory lock до конца
+	// транзакции; sqlite — no-op).
+	if err := tx.LockDesignations(ctx, string(p.Kind), claims); err != nil {
+		return "", err
+	}
+	rev, err := tx.CatalogRevision(ctx)
+	if err != nil {
+		return "", err
+	}
+	if rev != snap.Revision {
+		snap, err = tx.LoadSnapshot(ctx)
+		if err != nil {
+			return "", err
+		}
+		explicit, err = validateSections(in, p, snap)
+		if err != nil {
+			return "", err
+		}
+		merger = &stateMerger{snap: snap}
+	}
+	dev, cur, merged, analogs, sourceRefs, err := s.readMerged(ctx, tx, merger, p, &in, explicit, pending)
+	if err != nil {
+		return "", err
+	}
+	if dev != nil && createOnly {
+		return "", domain.NewErrorf(domain.CodeAlreadyExists,
+			domain.MsgSvcRecordAlreadyExists, p.Designation)
+	}
+	if out, err, done := skippedOrValidatedCommit(merger, p, tx, dev, cur, merged); done {
+		return out, err
+	}
+	if dev == nil {
+		return OutcomeAdded, writeUpsert(ctx, tx, 0, p, in, merged, analogs, sourceRefs, snap, createOnly)
+	}
+	return OutcomeUpdatedExisting, writeUpsert(ctx, tx, dev.ID, p, in, merged, analogs, sourceRefs, snap, false)
 }
 
 // readMerged читает запись в транзакции (чтения либо записи) и строит

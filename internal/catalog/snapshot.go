@@ -644,9 +644,12 @@ func rowsEqual[T any, K comparable](a, b []T, key func(T) K, eq func(T, T) bool)
 // подсписки (применимость, enum, наборы условий).
 func parametersEqual(a, b ParameterDef) bool {
 	return a.Code == b.Code && a.Group == b.Group && a.Unit == b.Unit &&
-		a.ValueType == b.ValueType && a.AllowNegative == b.AllowNegative &&
-		a.ValidationRule == b.ValidationRule && a.Priority == b.Priority &&
-		a.SortOrder == b.SortOrder && a.Active == b.Active &&
+		a.Priority == b.Priority && a.SortOrder == b.SortOrder && parameterRulesEqual(a, b)
+}
+
+func parameterRulesEqual(a, b ParameterDef) bool {
+	return a.ValueType == b.ValueType && a.AllowNegative == b.AllowNegative &&
+		a.ValidationRule == b.ValidationRule && a.Active == b.Active &&
 		floatPtrEqual(a.Ceiling, b.Ceiling) &&
 		setsEqual(a.Kinds, b.Kinds) &&
 		setsEqual(a.EnumValues, b.EnumValues) &&
@@ -657,9 +660,12 @@ func parametersEqual(a, b ParameterDef) bool {
 // attributesEqual — равенство строк атрибутов по всем полям, включая
 // подсписки (применимость, enum).
 func attributesEqual(a, b AttributeDef) bool {
-	return a.Code == b.Code && a.GroupName == b.GroupName && a.Type == b.Type &&
-		a.Unit == b.Unit && a.ValidationRule == b.ValidationRule &&
-		a.SortOrder == b.SortOrder && a.Active == b.Active &&
+	return a.Code == b.Code && a.GroupName == b.GroupName && a.Unit == b.Unit &&
+		a.SortOrder == b.SortOrder && attributeRulesEqual(a, b)
+}
+
+func attributeRulesEqual(a, b AttributeDef) bool {
+	return a.Type == b.Type && a.ValidationRule == b.ValidationRule && a.Active == b.Active &&
 		setsEqual(a.Kinds, b.Kinds) && setsEqual(a.EnumValues, b.EnumValues)
 }
 

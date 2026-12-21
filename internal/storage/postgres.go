@@ -177,6 +177,8 @@ func (postgresDialect) InsertIfAbsentReturningID(ctx context.Context, tx *sql.Tx
 // блокировки: код класса каталога его не содержит, склейка пар однозначна.
 const designationLockSeparator = "\x1f"
 
+func (postgresDialect) ForShare() string { return " FOR SHARE" }
+
 // LockDesignations — pg_advisory_xact_lock по хэшу ключа «kind\x1fобозначение»:
 // блокировка живёт до конца транзакции (xact), заявки одного обозначения
 // класса — создание записи и заявка исторического названия — исполняются

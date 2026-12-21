@@ -48,7 +48,7 @@ catalogctl export --format ndjson --db catalog.db            # round-trip экс
 | `init` | создать и инициализировать базу (сиды каталога) |
 | `parse <обозначение>…` | разбор обозначений, автодетект класса и системы |
 | `add <обозначение>…` | добавить записи-обозначения |
-| `import <файл> [--dry-run]` | импорт файла наполнения (`-` — stdin) |
+| `import <файл> [--dry-run] [--force]` | импорт файла наполнения (`-` — stdin) |
 | `list [фильтры]` | список записей: `--kind --system --material --subclass --adjustment --category --q --limit --offset` и др. |
 | `info <обозначение>` | карточка записи |
 | `find <обозначение>` | точный поиск; подсказка равнозначного обозначения (ГОСТ) |
@@ -60,6 +60,12 @@ catalogctl export --format ndjson --db catalog.db            # round-trip экс
 | `help [команда]` | справка; `help <команда>` — строка использования и опции команды |
 
 Общие опции: `--dialect sqlite|postgres`, `--db <путь>` (по умолчанию `catalog.db`), `--dsn <строка>`, `--lang en|ru`, `--dry-run`. Полная справка — `catalogctl help`.
+
+При смене подразумеваемых условий или единиц сохранённых значений
+импорт по умолчанию отклоняет секцию `catalog`. Чтобы проверить последствия
+без записи, выполните `catalogctl catalog import changes.jsonc --force --dry-run`.
+Флаг `--force` разрешает эти изменения без пересчёта чисел. Подробнее
+в [регламенте наполнения](docs/fill-format.md#8-секция-catalog-расширение-каталога).
 
 ## Встраивание (Go API)
 
@@ -95,6 +101,12 @@ rep, err := app.Importer.Import(ctx, file, "fill.jsonc", false,
 if de, ok := components.AsError(err); ok { … de.Code … }
 ```
 
+Для подтверждения смены констант или единиц передайте импортёру
+`components.WithForce()`. Предупреждения доступны в `rep.Warnings`.
+Прямой вызов `app.Services.Catalog.ImportWithOptions(ctx, in, opts)`
+принимает `components.CatalogImportOptions{Force: true, OnWarning: fn}`,
+где `fn` получает по одному `components.CatalogWarning` после фиксации.
+
 Готовый runnable-пример — [`examples/embed`](examples/embed/main.go): внешний модуль с `replace` на локальный путь; его сборка и запуск — фаза consumer QA-прогонщика (компилируемость у внешнего потребителя — часть контракта).
 
 ## REST API
@@ -124,7 +136,7 @@ mux.Handle("/api/v1/", app.Handler())
 | `GET /parse?designation=&system=&kind=` | разбор обозначения: автодетект либо явная система/класс + кандидаты строгих систем |
 | `GET /changes?after=&limit=` | поток событий изменений (created/updated/deleted) для инкрементальной синхронизации индексов сайта |
 | `GET /stats` | количества по классам, версия схемы, ревизии; `?kind=<код>` — фасетные агрегаты класса: min/max численных параметров (границы — как у фильтров поиска) и частоты текстовых/enum значений |
-| `POST /import` | импорт файла наполнения; формат тела — обязательный заголовок `Content-Type` (`application/x-ndjson`, `application/json` — jsonc, `application/yaml`): NDJSON — потоково без потолка тела, jsonc/yaml — документ целиком с потолком 16 МиБ (превышение — 400 `invalid_import_file`); синхронный отчёт после EOF, проблемы — в отчёте; `?dry_run=true` — контрольный прогон без записи; жёсткая ошибка — только синтаксис формата и чтение потока (400) |
+| `POST /import` | импорт файла наполнения; формат тела — обязательный заголовок `Content-Type` (`application/x-ndjson`, `application/json` — jsonc, `application/yaml`): NDJSON — потоково без потолка тела, jsonc/yaml — документ целиком с потолком 16 МиБ (превышение — 400 `invalid_import_file`); синхронный отчёт после EOF, проблемы — в отчёте; `dry_run=true` включает контрольный прогон, `force=true` разрешает смену подразумеваемых условий и единиц с предупреждениями в `warnings`; жёсткая ошибка — только синтаксис формата и чтение потока (400) |
 
 При переименовании `id` в пути определяет запись, а `kind`, `designation`
 и `version` в строке запроса задают её ожидаемое состояние. Новое обозначение

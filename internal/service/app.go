@@ -173,7 +173,7 @@ func (a *App) seedIfEmpty(ctx context.Context) error {
 	}
 	// Сидирование — без правила «новый код несёт name.en» (полнота
 	// названий сида закреплена тестом seed/seed_test.go).
-	if _, err := a.catalogSvc.importCatalog(ctx, seed.Catalog(), catalogImportSeed); err != nil {
+	if _, err := a.catalogSvc.importCatalog(ctx, seed.Catalog(), catalogImportSeed, CatalogImportOptions{}); err != nil {
 		return domain.NewErrorf(domain.CodeSeedFailed, domain.MsgSeedFailed, err.Error())
 	}
 	return nil

@@ -36,7 +36,7 @@ func (t *Tx) LoadSnapshot(ctx context.Context) (*catalog.Snapshot, error) {
 
 // loadSnapshot — чтение снимка каталога одним запросником.
 func loadSnapshot(ctx context.Context, q queryer) (*catalog.Snapshot, error) {
-	rev, err := catalogRevision(ctx, q)
+	rev, err := catalogRevision(ctx, q, "")
 	if err != nil {
 		return nil, err
 	}

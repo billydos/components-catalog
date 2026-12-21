@@ -7,12 +7,14 @@ import (
 // Сервисы приложения (App.Services).
 
 type (
-	Services           = service.Services
-	ReadView           = service.ReadView
-	DeviceService      = service.DeviceService
-	DesignationService = service.DesignationService
-	CatalogService     = service.CatalogService
-	SourceService      = service.SourceService
+	Services             = service.Services
+	ReadView             = service.ReadView
+	DeviceService        = service.DeviceService
+	DesignationService   = service.DesignationService
+	CatalogService       = service.CatalogService
+	CatalogWarning       = service.CatalogWarning
+	CatalogImportOptions = service.CatalogImportOptions
+	SourceService        = service.SourceService
 )
 
 // Параметры пулов соединений (Config.Pool).

@@ -339,3 +339,54 @@ func TestLoadSnapshotConsistentDuringConcurrentImports(t *testing.T) {
 		})
 	}
 }
+
+// TestCatalogRevisionWriterLock проверяет окно между валидацией записи
+// и её фиксацией. Резервирование ревизии должно ждать конца записи.
+func TestCatalogRevisionWriterLock(t *testing.T) {
+	db := openSnapshotDB(t, "postgres")
+	ctx := t.Context()
+	writer, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback() //nolint:errcheck — откат тестовой транзакции
+	rev, err := writer.CatalogRevision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback() //nolint:errcheck — откат тестовой транзакции
+	if _, err := other.exec(ctx, "SET LOCAL lock_timeout = '100ms'", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = other.TryBumpCatalogRevision(ctx, rev)
+	if pg, ok := err.(interface{ SQLState() string }); !ok || pg.SQLState() != "55P03" {
+		t.Fatalf("ожидалась блокировка ревизии, получено %v", err)
+	}
+}
+
+// TestCatalogWriterIsolation проверяет видимость изменений после ожидания
+// блокировки даже при другом уровне изоляции по умолчанию в PostgreSQL.
+func TestCatalogWriterIsolation(t *testing.T) {
+	db := openSnapshotDB(t, "postgres")
+	ctx := t.Context()
+	db.writes.SetMaxOpenConns(1)
+	if _, err := db.writes.ExecContext(ctx, "SET default_transaction_isolation = 'repeatable read'"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck — тестовая транзакция
+	var level string
+	if err := tx.queryRow(ctx, "SHOW transaction_isolation", nil).Scan(&level); err != nil {
+		t.Fatal(err)
+	}
+	if level != "read committed" {
+		t.Fatalf("уровень изоляции писателя: %s", level)
+	}
+}

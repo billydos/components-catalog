@@ -46,3 +46,8 @@ type (
 // каждой прочитанной записи потока NDJSON (форматы-документы отмечают
 // чтение одним вызовом) и по итоговому исходу применения каждой записи.
 func WithProgress(fn func(Progress)) ImportOption { return importer.WithProgress(fn) }
+
+// WithForce разрешает изменение подразумеваемых условий и единиц
+// сохранённых значений без пересчёта. Предупреждения доступны
+// в ImportReport.Warnings, в том числе при контрольном прогоне.
+func WithForce() ImportOption { return importer.WithForce() }

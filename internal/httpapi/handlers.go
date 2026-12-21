@@ -381,8 +381,9 @@ func (a *API) handleChanges(w *responseWriter, r *http.Request, _ map[string]str
 // (Issues-модель: корректные записи применяются, ошибочные — нет, отчёт —
 // 200 даже с проблемами). Параметр dry_run=true|false — контрольный прогон
 // без записи в БД (тот же конвейер проверок, отчёт помечен dry_run; как и в
-// Go API и CLI). Прочие ключи запроса — 400 (опечатки не молчат); повтор
-// dry_run — 400. Жёсткая ошибка — только синтаксис формата и чтения
+// Go API и CLI). force=true разрешает смену подразумеваемых условий
+// и единиц. Неизвестный или повторный ключ вызывает ошибку 400.
+// Жёсткая ошибка — только синтаксис формата и чтения
 // потока (400 invalid_import_file). Прогресс по REST не отдаётся —
 // запрос синхронный (наблюдение — хук метрик); запись монтируется
 // сайтом только в защищённые маршруты.
@@ -392,7 +393,7 @@ func (a *API) handleImport(w *responseWriter, r *http.Request, _ map[string]stri
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
-	if err := rejectDuplicateParams(values, "dry_run"); err != nil {
+	if err := rejectDuplicateParams(values, "dry_run", "force"); err != nil {
 		a.writeDomainErr(w, r, err, true)
 		return
 	}
@@ -400,26 +401,23 @@ func (a *API) handleImport(w *responseWriter, r *http.Request, _ map[string]stri
 	// handleChanges): комбинированный опечаточный запрос получает
 	// детерминированную ошибку постороннего ключа.
 	for _, name := range slices.Sorted(maps.Keys(values)) {
-		if name != "dry_run" {
+		if name != "dry_run" && name != "force" {
 			a.writeError(w, r, http.StatusBadRequest, domain.CodeValidationFailed,
 				domain.MsgApiQueryParamUnknown, name)
 			return
 		}
 	}
-	dryRun := false
-	if vs := values["dry_run"]; len(vs) > 0 {
-		// Строго true|false: молчаливая трактовка любого другого значения
-		// маскировала бы опечатку (dry_run=ture).
-		switch vs[0] {
-		case "true":
-			dryRun = true
-		case "false":
-			dryRun = false
-		default:
+	for _, name := range []string{"dry_run", "force"} {
+		if vs := values[name]; len(vs) > 0 && vs[0] != "true" && vs[0] != "false" {
 			a.writeError(w, r, http.StatusBadRequest, domain.CodeValidationFailed,
-				domain.MsgApiBoolParam, "dry_run")
+				domain.MsgApiBoolParam, name)
 			return
 		}
+	}
+	dryRun := values.Get("dry_run") == "true"
+	var opts []importer.ImportOption
+	if values.Get("force") == "true" {
+		opts = append(opts, importer.WithForce())
 	}
 	format, err := importContentType(r.Header.Get("Content-Type"))
 	if err != nil {
@@ -446,7 +444,7 @@ func (a *API) handleImport(w *responseWriter, r *http.Request, _ map[string]stri
 		}
 		body = bytes.NewReader(data)
 	}
-	rep, err := importer.New(a.app).ImportFormat(r.Context(), body, format, dryRun)
+	rep, err := importer.New(a.app).ImportFormat(r.Context(), body, format, dryRun, opts...)
 	if err != nil {
 		a.writeDomainErr(w, r, err, false)
 		return

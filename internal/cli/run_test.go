@@ -73,7 +73,7 @@ func TestHelp(t *testing.T) {
 		t.Fatalf("справка import: код %d, %q", code, stdout)
 	}
 	// Карточка локализована и содержит полный набор флагов реестра.
-	if !strings.Contains(stdout, "import <file> [--dry-run] [--dialect] [--db] [--dsn] [--lang]") ||
+	if !strings.Contains(strings.Join(strings.Fields(stdout), " "), "import <file> [--dry-run] [--force] [--dialect] [--db] [--dsn] [--lang]") ||
 		strings.Contains(stdout, "<файл>") {
 		t.Fatalf("карточка import: %q", stdout)
 	}
@@ -148,7 +148,7 @@ func TestVersionCommand(t *testing.T) {
 func TestArgCountUsageLocalized(t *testing.T) {
 	_, stderr, code := run(t, "import", "a", "b")
 	if code != 1 ||
-		!strings.Contains(stderr, "usage: import <file> [--dry-run] [--dialect] [--db] [--dsn] [--lang]") ||
+		!strings.Contains(stderr, "usage: import <file> [--dry-run] [--force] [--dialect] [--db] [--dsn] [--lang]") ||
 		strings.Contains(stderr, "<файл>") {
 		t.Fatalf("import a b (en): код %d, %q", code, stderr)
 	}
@@ -1281,5 +1281,36 @@ func TestAmbiguousCategory(t *testing.T) {
 	_, stderr, code := run(t, "list", "--db", db, "--lang", "ru", "--category", "Общая")
 	if code != 1 || !strings.Contains(stderr, "название «Общая» неоднозначно, укажите один из кодов testA, testB") {
 		t.Fatalf("код %d: %s", code, stderr)
+	}
+}
+
+func TestImportForce(t *testing.T) {
+	db := testDB(t)
+	path := filepath.Join(t.TempDir(), "catalog.json")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"transistors":[{"name":"КТ315А","ratings":[{"parameter":"VceoMax","value":20}]}]}`)
+	if _, stderr, code := run(t, "import", path, "--db", db); code != 0 {
+		t.Fatalf("создание: %s", stderr)
+	}
+	write(`{"catalog":{"parameters":[{"code":"VceoMax","group":"limiting","unit":"mV","value_type":"exact"}]}}`)
+	_, stderr, code := run(t, "import", path, "--force", "--dry-run", "--db", db)
+	if code != 0 || !strings.Contains(stderr, "Warning:") || !strings.Contains(stderr, "V to mV") {
+		t.Fatalf("контрольный прогон: %d %q", code, stderr)
+	}
+	_, stderr, code = run(t, "catalog", "import", path, "--db", db)
+	if code != 1 || !strings.Contains(stderr, "Problem:") {
+		t.Fatalf("без подтверждения: %d %q", code, stderr)
+	}
+	_, stderr, code = run(t, "catalog", "import", path, "--force", "--db", db, "--lang", "ru")
+	if code != 0 || !strings.Contains(stderr, "Предупреждение:") || !strings.Contains(stderr, "без пересчёта") {
+		t.Fatalf("с подтверждением: %d %q", code, stderr)
+	}
+	if _, _, code = run(t, "catalog", "export", "--force", "--db", db); code != 1 {
+		t.Fatal("экспорт принял --force")
 	}
 }

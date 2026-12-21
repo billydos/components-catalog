@@ -742,6 +742,9 @@ func (r *catReader) conditionSets(v value, code string) ([]catalog.ConditionSet,
 			r.fail(domain.MsgImportCatalogCondsetObject, code, i+1)
 			return nil, false
 		}
+		if !r.checkKeys("parameters", setVal, code, "items") {
+			return nil, false
+		}
 		itemsVal, hasItems := setVal.has("items")
 		if !hasItems || itemsVal.kind != kindArray {
 			r.fail(domain.MsgImportCatalogCondsetItems, code, i+1)

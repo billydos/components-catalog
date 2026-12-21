@@ -1,7 +1,7 @@
 // Пин-тест полноты фасада: внутренний сервисный слой — публичный API
 // библиотеки (план 01 §2.4), его экспортированная поверхность открывается
 // фасадом целиком, а сам фасад остаётся тонким — собственные объявления
-// только App/Config/Open/AsError/WithProgress, всё прочее — алиасы
+// только App/Config/Open/AsError/WithProgress/WithForce, всё прочее — алиасы
 // внутренних пакетов. Новая сущность в internal/service без алиаса —
 // видимый отказ: расширение публичной поверхности — осознанное решение,
 // а не случайность.
@@ -38,6 +38,7 @@ var ownFacadeNames = map[string]bool{
 	"Open":         true,
 	"AsError":      true,
 	"WithProgress": true,
+	"WithForce":    true,
 	"SeedSnapshot": true,
 }
 

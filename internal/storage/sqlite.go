@@ -157,6 +157,8 @@ func (sqliteDialect) MaintainStats(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
+func (sqliteDialect) ForShare() string { return "" }
+
 // LockDesignations не требует дополнительных блокировок. В памяти
 // соединение одно, а в файле писателей сериализует BEGIN IMMEDIATE.
 func (sqliteDialect) LockDesignations(ctx context.Context, tx *sql.Tx, kind string, designations []string) error {

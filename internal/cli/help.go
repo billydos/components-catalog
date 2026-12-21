@@ -74,6 +74,7 @@ var usageFlagMsgs = map[string]struct{ syn, desc domain.MsgID }{
 	"kind":         {domain.MsgCliUsageOptKind, domain.MsgCliUsageOptKindDesc},
 	"system":       {domain.MsgCliUsageOptSystem, domain.MsgCliUsageOptSystemDesc},
 	"lang":         {domain.MsgCliUsageOptLang, domain.MsgCliUsageOptLangDesc},
+	"force":        {domain.MsgCliUsageOptForce, domain.MsgCliUsageOptForceDesc},
 	"dry-run":      {domain.MsgCliUsageOptDryRun, domain.MsgCliUsageOptDryRunDesc},
 	"format":       {domain.MsgCliUsageOptFormat, domain.MsgCliUsageOptFormatDesc},
 	"material":     {domain.MsgCliUsageOptMaterial, domain.MsgCliUsageOptMaterialDesc},

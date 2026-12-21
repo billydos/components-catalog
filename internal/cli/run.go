@@ -214,6 +214,7 @@ type options struct {
 	format  string
 	lang    string
 	dryRun  bool
+	force   bool
 	q       string
 	limit   int
 	offset  int
@@ -246,6 +247,8 @@ func (o *options) set(cmd, name, value string) error {
 				domain.MsgCliLangInvalid, value)
 		}
 		o.lang = value
+	case "force":
+		o.force = value == "true"
 	case "dry-run":
 		o.dryRun = value == "true"
 	case "q":
@@ -306,6 +309,7 @@ var (
 	kindFlag   = flagSpec{name: "kind", hasValue: true}
 	systemFlag = flagSpec{name: "system", hasValue: true}
 	dryRunFlag = flagSpec{name: "dry-run"}
+	forceFlag  = flagSpec{name: "force"}
 	langFlag   = flagSpec{name: "lang", hasValue: true}
 )
 
@@ -322,7 +326,7 @@ var commands = map[string]*command{
 	"add": {use: domain.MsgCliUseAdd,
 		flags: append([]flagSpec{kindFlag, systemFlag}, dbFlags...), minArgs: 1, maxArgs: -1, run: runAdd},
 	"import": {use: domain.MsgCliUseImport,
-		flags: append([]flagSpec{dryRunFlag}, dbFlags...), minArgs: 1, maxArgs: 1, run: runImport},
+		flags: append([]flagSpec{dryRunFlag, forceFlag}, dbFlags...), minArgs: 1, maxArgs: 1, run: runImport},
 	"list": {use: domain.MsgCliUseList,
 		flags: append([]flagSpec{
 			kindFlag, systemFlag,
@@ -350,7 +354,7 @@ var commands = map[string]*command{
 			flags:   append([]flagSpec{{name: "format", hasValue: true}}, dbFlags...),
 			minArgs: 0, maxArgs: 1, run: runCatalogExport},
 		"import": {use: domain.MsgCliUseCatalogImport,
-			flags:   append([]flagSpec{dryRunFlag}, dbFlags...),
+			flags:   append([]flagSpec{dryRunFlag, forceFlag}, dbFlags...),
 			minArgs: 1, maxArgs: 1, run: runCatalogImportCmd},
 		"list": {use: domain.MsgCliUseCatalogList,
 			flags: dbFlags, minArgs: 0, maxArgs: 0, run: runCatalogListCmd},

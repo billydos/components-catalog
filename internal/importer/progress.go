@@ -21,6 +21,12 @@ type Progress struct {
 // ImportOption — опция прогона импорта (Import/ImportCatalogFile).
 type ImportOption func(*importOptions)
 
+// WithForce разрешает смену подразумеваемых условий и единиц без
+// пересчёта значений. Отчёт содержит предупреждения и при dry-run.
+func WithForce() ImportOption {
+	return func(o *importOptions) { o.force = true }
+}
+
 // WithProgress — колбэк прогресса прогона: снимки нарастающих счётчиков
 // по ходу чтения и применения (см. Progress). Вызывается синхронно
 // в горутине прогона: быстрый возврат, долгая обработка останавливает
@@ -32,6 +38,7 @@ func WithProgress(fn func(Progress)) ImportOption {
 // importOptions — опции прогона и накопленное по ходу состояние
 // прогресса (счётчики — достояние прогона, а не конфигурации).
 type importOptions struct {
+	force        bool
 	onProgress   func(Progress)
 	recordsRead  int
 	appliedTotal int

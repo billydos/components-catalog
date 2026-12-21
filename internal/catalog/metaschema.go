@@ -515,8 +515,12 @@ func validateMetaschema(out *Snapshot) []Problem {
 		if p.Priority != "" && !p.Priority.Valid() {
 			probs = append(probs, metaProblem(domain.MsgMetaParamPriorityUnknown, p.Code, string(p.Priority)))
 		}
-		if p.Ceiling != nil && *p.Ceiling <= 0 {
-			probs = append(probs, metaProblem(domain.MsgMetaParamCeiling, p.Code))
+		if p.Ceiling != nil {
+			if !finite(*p.Ceiling) {
+				probs = append(probs, metaProblem(domain.MsgMetaParamCeilingFinite, p.Code))
+			} else if *p.Ceiling <= 0 {
+				probs = append(probs, metaProblem(domain.MsgMetaParamCeiling, p.Code))
+			}
 		}
 		if p.SortOrder < 0 {
 			probs = append(probs, metaProblem(domain.MsgMetaParamSortNegative, p.Code))
@@ -548,6 +552,9 @@ func validateMetaschema(out *Snapshot) []Problem {
 				}
 				if it.FixedValue != nil && it.Mode != ModeRequired {
 					probs = append(probs, metaProblem(domain.MsgMetaCondFixedOptional, p.Code, set.No, it.Condition))
+				}
+				if it.FixedValue != nil && !finite(*it.FixedValue) {
+					probs = append(probs, metaProblem(domain.MsgMetaCondFixedFinite, p.Code, set.No, it.Condition))
 				}
 			}
 		}

@@ -9,6 +9,7 @@ package components_test
 import (
 	"bytes"
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -304,5 +305,129 @@ func restWant(t *testing.T, h http.Handler, method, path string, wantStatus int,
 	}
 	if !strings.Contains(rec.Body.String(), wantBody) {
 		t.Fatalf("%s %s: тело не содержит %q: %s", method, path, wantBody, rec.Body.String())
+	}
+}
+
+func TestCatalogImportWithOptions(t *testing.T) {
+	ctx := t.Context()
+	app, err := components.Open(ctx, sqliteFileConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close() //nolint:errcheck — тестовая база
+	if rep, err := app.Importer.Import(ctx, strings.NewReader(fillJSONC), "input.json", false); err != nil || rep.HasIssues() {
+		t.Fatalf("создание: %+v, %v", rep, err)
+	}
+	const change = `{"catalog":{"conditions":[{"code":"Ic","unit":"A"}]}}`
+	rep, err := app.Importer.ImportCatalogFile(ctx, strings.NewReader(change), "change.json", true, components.WithForce())
+	if err != nil || rep.HasIssues() || len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0].Message, "affected records: 2") {
+		t.Fatalf("контрольный прогон: %+v, %v", rep, err)
+	}
+	cat := app.Services.Catalog
+	in := components.CatalogInput{Conditions: []components.ConditionDef{{Code: "Ic", Unit: "A"}}}
+	if changed, err := cat.Import(ctx, in); err == nil || changed {
+		t.Fatal("смена единицы без подтверждения")
+	}
+	var warnings []components.CatalogWarning
+	opts := components.CatalogImportOptions{Force: true, OnWarning: func(w components.CatalogWarning) {
+		warnings = append(warnings, w)
+	}}
+	changed, err := cat.ImportWithOptions(ctx, in, opts)
+	if err != nil || !changed || len(warnings) != 1 || warnings[0].Message != rep.Warnings[0].Message {
+		t.Fatalf("смена единицы: %v, %v, %v", changed, err, warnings)
+	}
+	if changed, err := cat.ImportWithOptions(ctx, in, opts); err != nil || changed || len(warnings) != 1 {
+		t.Fatalf("повтор: %v, %v, %v", changed, err, warnings)
+	}
+}
+
+func TestCatalogSnapshotIsolation(t *testing.T) {
+	ctx := t.Context()
+	for _, path := range []string{"App", "Catalog", "ReadView", "Rename"} {
+		t.Run(path, func(t *testing.T) {
+			app, err := components.Open(ctx, sqliteFileConfig(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Close() //nolint:errcheck — тестовая база
+			const card = `{"transistors":[{"name":"КТ315А","parameters":[{"parameter":"hfe","min":40,"Ic":1}]}]}`
+			if rep, err := app.Importer.Import(ctx, strings.NewReader(card), "input.json", false); err != nil || rep.HasIssues() {
+				t.Fatalf("создание: %+v, %v", rep, err)
+			}
+			var snap *components.Snapshot
+			switch path {
+			case "App":
+				snap, err = app.Snapshot(ctx)
+			case "Catalog":
+				snap, err = app.Services.Catalog.Snapshot(ctx)
+			case "ReadView":
+				view, e := app.ReadView(ctx)
+				if e != nil {
+					t.Fatal(e)
+				}
+				snap = view.Snapshot
+				view.Close()
+			case "Rename":
+				dev := app.Services.Devices
+				src, ok, e := dev.Get(ctx, components.KindTransistor, "КТ315А")
+				if e != nil || !ok {
+					t.Fatalf("поиск: %v, %v", ok, e)
+				}
+				_, snap, err = dev.RenameWithSnapshot(ctx, components.RenameSource{
+					ID: src.ID, Version: src.Version, Designation: src.Designation,
+				}, components.DeviceInput{Kind: src.Kind, Name: "КТ315Б"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, _ := snap.Parameter("hfe")
+			update := *p
+			update.SortOrder++
+			for _, set := range update.ConditionSets {
+				for _, item := range set.Items {
+					if item.Condition == "Vce" && item.FixedValue != nil {
+						*item.FixedValue = 5
+					}
+				}
+			}
+			changed, err := app.Services.Catalog.Import(ctx, components.CatalogInput{Parameters: []components.ParameterDef{update}})
+			if de, ok := components.AsError(err); changed || !ok || de.Code != "fixed_value_changed" {
+				t.Fatalf("исходный каталог изменён через снимок: %v, %v", changed, err)
+			}
+		})
+	}
+}
+
+func TestNonFiniteFixedValueWithForce(t *testing.T) {
+	ctx := t.Context()
+	app, err := components.Open(ctx, sqliteFileConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close() //nolint:errcheck — тестовая база
+	const card = `{"transistors":[{"name":"КТ315А","parameters":[{"parameter":"hfe","min":40,"Ic":1}]}]}`
+	if rep, err := app.Importer.Import(ctx, strings.NewReader(card), "input.json", false); err != nil || rep.Added != 1 {
+		t.Fatalf("создание: %+v, %v", rep, err)
+	}
+	snap, err := app.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := snap.Parameter("hfe")
+	for _, set := range p.ConditionSets {
+		for _, item := range set.Items {
+			if item.Condition == "Vce" && item.FixedValue != nil {
+				*item.FixedValue = math.NaN()
+			}
+		}
+	}
+	in := components.CatalogInput{Parameters: []components.ParameterDef{*p}}
+	changed, err := app.Services.Catalog.ImportWithOptions(ctx, in, components.CatalogImportOptions{Force: true})
+	if changed || err == nil || !strings.Contains(err.Error(), "fixed_value must be finite") {
+		t.Fatalf("нечисловая константа: %v, %v", changed, err)
+	}
+	edit := strings.Replace(card, "40", "41", 1)
+	if rep, err := app.Importer.Import(ctx, strings.NewReader(edit), "edit.json", false); err != nil || rep.Updated != 1 {
+		t.Fatalf("обновление после отказа: %+v, %v", rep, err)
 	}
 }

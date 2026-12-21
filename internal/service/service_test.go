@@ -228,6 +228,7 @@ func runSuite(t *testing.T, factory configFactory) {
 	t.Run("rename", func(t *testing.T) { suiteRename(t, factory) })
 	t.Run("parameter stats", func(t *testing.T) { suiteParameterStats(t, factory) })
 	t.Run("catalog import", func(t *testing.T) { suiteCatalogImport(t, factory) })
+	t.Run("LegacyConditionUnit", func(t *testing.T) { suiteLegacyConditionUnit(t, factory) })
 	t.Run("classification fields", func(t *testing.T) { suiteClassificationFields(t, factory) })
 	t.Run("parse and suggest", func(t *testing.T) { suiteParseSuggest(t, factory) })
 	t.Run("type group", func(t *testing.T) { suiteTypeGroup(t, factory) })
@@ -2582,20 +2583,28 @@ func suiteParameterStats(t *testing.T, factory configFactory) {
 		t.Fatalf("класс без данных: %+v err=%v", st, err)
 	}
 
-	// Неприменимый к классу параметр не показывается, даже когда его данные
-	// остались после изменения применимости каталогом (D7): фильтр поиска
-	// по нему для этого класса — 400, слайдер был бы неработоспособен.
-	_, err = app.Services().Catalog.Import(ctx, catalog.Input{
-		Parameters: []catalog.ParameterDef{{
-			Code: "fT", Group: "electrical", Unit: "Hz",
-			ValueType: catalog.ValueAtLeast, SortOrder: 30, Active: true,
-			Kinds: []domain.Kind{domain.KindDiode},
-		}},
-	})
-	if err != nil {
-		t.Fatalf("импорт каталога: %v", err)
+	// Новая версия отвергает сужение применимости fT. Для прежних баз,
+	// где такие значения уже есть, статистика всё ещё должна их скрывать.
+	change := catalog.Input{Parameters: []catalog.ParameterDef{{
+		Code: "fT", Group: "electrical", Unit: "Hz",
+		ValueType: catalog.ValueAtLeast, SortOrder: 30, Active: true,
+		Kinds: []domain.Kind{domain.KindDiode},
+	}}}
+	changed, err := app.Services().Catalog.Import(ctx, change)
+	if de, ok := domain.AsError(err); changed || !ok || de.MsgID != domain.MsgMetaStoredConflict {
+		t.Fatalf("несовместимое изменение fT: %v, %v", changed, err)
 	}
-	st, err = svc.ParameterStats(ctx, domain.KindTransistor)
+	view, err := app.ReadView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, problems := catalog.ApplyCatalog(view.Snapshot, change)
+	view.Snapshot = legacy
+	st, err = view.ParameterStats(ctx, domain.KindTransistor)
+	view.Close()
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
 	if err != nil {
 		t.Fatalf("parameter stats после каталога: %v", err)
 	}
@@ -2984,5 +2993,42 @@ func TestAttrSearchValueVariantLevels(t *testing.T) {
 	if _, ok := attrSearchValue(listCol, snap, nil,
 		[]storage.AttrRow{{Attribute: "notes"}}); ok {
 		t.Fatal("пустой вклад текстовых строк дал элемент")
+	}
+}
+
+// suiteLegacyConditionUnit воспроизводит базу, в которой предыдущий
+// импорт удалил все наборы условий, оставив в карточке явные ток и напряжение.
+func suiteLegacyConditionUnit(t *testing.T, factory configFactory) {
+	ctx := t.Context()
+	app := openSuiteApp(t, factory)
+	mustUpsert(t, app.Services().Devices, DeviceInput{
+		Name:     "КТ315А",
+		Sections: []SectionInput{section("parameters", pvRange("hfe", 40, 60, cond("Ic", 1), cond("Vce", 10)))},
+	})
+	cur, err := app.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := cur.Parameter("hfe")
+	legacy := *p
+	legacy.ConditionSets = nil
+	tx, err := app.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck — откат при отказе
+	if err := tx.WriteCatalog(ctx, catalog.Input{Parameters: []catalog.ParameterDef{legacy}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.BumpCatalogRevision(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	change := catalog.Input{Conditions: []catalog.ConditionDef{{Code: "Ic", Unit: "A"}}}
+	changed, err := app.Services().Catalog.Import(ctx, change)
+	if de, ok := domain.AsError(err); changed || !ok || de.Code != domain.CodeUnitChanged {
+		t.Fatalf("единица сохранённого условия: %v, %v", changed, err)
 	}
 }

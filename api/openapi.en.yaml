@@ -1060,13 +1060,19 @@ paths:
         issues too. There is exactly one hard failure: format syntax
         and stream reading errors yield `400` `invalid_import_file`.
 
-        The request accepts a single parameter, `dry_run`. With the
-        value `true`, the import runs as a dry run: the validation
-        pipeline is the same, nothing is written to the database, and
-        the report is marked with `dry_run`. The value must be
-        exactly `true` or `false`. Any other value, a repeated
-        parameter, and any other query key fail with `400`
-        `validation_failed`.
+        The query accepts `dry_run` and `force`. Both default to `false`.
+        Each accepts exactly `true` or `false`. Other values, duplicate
+        parameters, and unknown keys yield `400` `validation_failed`.
+        With `dry_run=true`, the import runs all checks without writing
+        to the database.
+
+        By default, the import rejects changes to implicit conditions
+        (`fixed_value_changed`) or units of stored values (`unit_changed`).
+        This includes units of parameters, attributes, and explicit or
+        implicit conditions. With `force=true`, the import reports these
+        changes in `warnings` and leaves stored numbers unchanged.
+        All validation rules still apply. A forced dry run previews
+        the warnings. The fill file cannot enable `force`.
 
         No progress is reported over REST: the request is
         synchronous, and run observation is the site's metrics hook.
@@ -1085,9 +1091,16 @@ paths:
         `meta_attr_type_change`. Each violation produces a root-level
         issue. The import skips the entire catalog section and validates
         records against the current catalog.
+
+        The import also checks stored record and variant values against
+        the resulting catalog. A new violation rejects the entire
+        `catalog` section, including during a dry run. The report lists
+        the number of affected records and example designations for each
+        cause. Explicit deactivation of parameters and attributes is allowed.
       parameters:
         - $ref: "#/components/parameters/AcceptLanguage"
         - {name: dry_run, in: query, schema: {type: boolean, enum: [true, false], default: false}, description: "Dry run without writing to the database. The value must be exactly `true` or `false`."}
+        - {name: force, in: query, schema: {type: boolean, enum: [true, false], default: false}, description: "Allow changes to implicit conditions and units without converting stored values."}
       requestBody:
         required: true
         content:
@@ -1765,7 +1778,7 @@ components:
     ImportReport:
       type: object
       description: Synchronous run report of POST /api/v1/import.
-      required: [dry_run, records, added, updated, skipped, rejected, catalog_applied, sources_applied, issues]
+      required: [dry_run, records, added, updated, skipped, rejected, catalog_applied, sources_applied, issues, warnings]
       properties:
         dry_run: {type: boolean, description: Dry run without writing to the database.}
         records: {type: integer, description: Records in the body (including rejected ones).}
@@ -1778,6 +1791,10 @@ components:
         issues:
           type: array
           description: The full list of run issues (may be empty).
+          items: {$ref: "#/components/schemas/ImportIssue"}
+        warnings:
+          type: array
+          description: Warnings about confirmed changes or a preview during a forced dry run. Empty if there are no warnings.
           items: {$ref: "#/components/schemas/ImportIssue"}
     DeviceRecord:
       description: |

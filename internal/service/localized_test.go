@@ -386,7 +386,7 @@ func suiteConcurrentNames(t *testing.T, factory configFactory) {
 	// Проверяем конфликт независимо от того, в каком порядке планировщик
 	// запустил писателей.
 	stale := catalog.FillDefaults(before, catalog.Input{Units: []catalog.UnitDef{{Code: "V"}}})
-	if changed, err := app.Services().Catalog.writeCatalog(ctx, before.Revision, stale); err != nil || changed {
+	if changed, err := app.Services().Catalog.writeCatalog(ctx, before, before, stale, CatalogImportOptions{}); err != nil || changed {
 		t.Fatalf("запись по старому снимку: changed=%v err=%v", changed, err)
 	}
 }

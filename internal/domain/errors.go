@@ -19,6 +19,8 @@ const (
 	CodeDesignationMismatch      Code = "designation_mismatch"
 	CodeInvalidDesignation       Code = "invalid_designation"
 	CodeInvalidImportFile        Code = "invalid_import_file"
+	CodeFixedValueChanged        Code = "fixed_value_changed"
+	CodeUnitChanged              Code = "unit_changed"
 	CodeInternal                 Code = "internal_error"
 	CodeKindAmbiguous            Code = "kind_ambiguous"
 	CodeKindNotSupported         Code = "kind_not_supported"
@@ -49,6 +51,8 @@ var codeRegistry = map[Code]struct{}{
 	CodeDesignationMismatch:      {},
 	CodeInvalidDesignation:       {},
 	CodeInvalidImportFile:        {},
+	CodeFixedValueChanged:        {},
+	CodeUnitChanged:              {},
 	CodeInternal:                 {},
 	CodeKindAmbiguous:            {},
 	CodeKindNotSupported:         {},

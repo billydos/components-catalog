@@ -614,7 +614,7 @@ type importIssueJSON struct {
 // признак контрольного прогона (dry_run), счётчики исходов записей,
 // фактическое применение глобальных секций (catalog — каталог, sources —
 // реестр источников; повторный импорт без изменений — false) и полный
-// список проблем за прогон; issues — всегда массив.
+// список проблем за прогон; issues и warnings всегда содержат массивы.
 type importReportJSON struct {
 	DryRun         bool              `json:"dry_run"`
 	Records        int               `json:"records"`
@@ -625,6 +625,7 @@ type importReportJSON struct {
 	CatalogApplied bool              `json:"catalog_applied"`
 	SourcesApplied bool              `json:"sources_applied"`
 	Issues         []importIssueJSON `json:"issues"`
+	Warnings       []importIssueJSON `json:"warnings"`
 }
 
 func importReportToJSON(lang i18n.Language, rep *importer.Report) importReportJSON {
@@ -633,23 +634,29 @@ func importReportToJSON(lang i18n.Language, rep *importer.Report) importReportJS
 		Records: rep.Records, Added: rep.Added, Updated: rep.Updated,
 		Skipped: rep.Skipped, Rejected: rep.Rejected, CatalogApplied: rep.CatalogApplied,
 		SourcesApplied: rep.SourcesApplied,
-		Issues:         make([]importIssueJSON, 0, len(rep.Issues)),
+		Issues:         importIssuesToJSON(lang, rep.Issues),
+		Warnings:       importIssuesToJSON(lang, rep.Warnings),
 	}
-	for _, iss := range rep.Issues {
+	return out
+}
+
+func importIssuesToJSON(lang i18n.Language, issues []importer.Issue) []importIssueJSON {
+	out := make([]importIssueJSON, 0, len(issues))
+	for _, iss := range issues {
 		// Проблемы с MsgID internal_error — не-доменные ошибки применения
 		// (сбой БД в середине прогона) с сырым техническим текстом
 		// в аргументах: наружу — фиксированный текст и код internal_error
 		// без деталей инфраструктуры (политика writeErr, D9); диагностика —
 		// журнал хендлера (handleImport).
 		if iss.MsgID == domain.MsgInternalError {
-			out.Issues = append(out.Issues, importIssueJSON{
+			out = append(out, importIssueJSON{
 				Record: iss.Record, Line: iss.Line, No: iss.No,
 				Code:    string(domain.CodeInternal),
 				Message: i18n.Message(lang, string(domain.MsgApiPanic)),
 			})
 			continue
 		}
-		out.Issues = append(out.Issues, importIssueJSON{
+		out = append(out, importIssueJSON{
 			Record: iss.Record, Line: iss.Line, No: iss.No,
 			Code:    string(iss.Code),
 			Message: i18n.Message(lang, string(iss.MsgID), iss.Args...),

@@ -169,6 +169,13 @@ func outcomeText(lang i18n.Language, o service.Outcome) string {
 	}
 }
 
+func (opts *options) importOptions() []importer.ImportOption {
+	if opts.force {
+		return []importer.ImportOption{importer.WithForce()}
+	}
+	return nil
+}
+
 // runImport — импорт файла наполнения (формат — по расширению);
 // «-» — стандартный ввод.
 func runImport(ctx context.Context, opts *options, pos []string, stdout, stderr io.Writer) int {
@@ -182,7 +189,7 @@ func runImport(ctx context.Context, opts *options, pos []string, stdout, stderr 
 		return fail(stderr, opts.langOf(), err)
 	}
 	defer closeFile() //nolint:errcheck
-	rep, err := importer.New(app).Import(ctx, f, pos[0], opts.dryRun)
+	rep, err := importer.New(app).Import(ctx, f, pos[0], opts.dryRun, opts.importOptions()...)
 	if err != nil {
 		return fail(stderr, opts.langOf(), fmt.Errorf("%s: %w", pos[0], err))
 	}
@@ -248,7 +255,7 @@ func runCatalogImport(ctx context.Context, opts *options, name string, stdout, s
 		return fail(stderr, opts.langOf(), err)
 	}
 	defer closeFile() //nolint:errcheck
-	rep, err := importer.New(app).ImportCatalogFile(ctx, f, name, opts.dryRun)
+	rep, err := importer.New(app).ImportCatalogFile(ctx, f, name, opts.dryRun, opts.importOptions()...)
 	if err != nil {
 		return fail(stderr, opts.langOf(), fmt.Errorf("%s: %w", name, err))
 	}
@@ -575,6 +582,9 @@ func printReport(stdout, stderr io.Writer, lang i18n.Language, rep *importer.Rep
 		summary += i18n.Message(lang, string(domain.MsgImportSummarySources))
 	}
 	fmt.Fprintf(stdout, "%s%s: %s\n", head, rep.Name, summary)
+	for _, warning := range rep.Warnings {
+		fmt.Fprintln(stderr, i18n.Message(lang, string(domain.MsgCliWarningLine), issueString(lang, warning)))
+	}
 	for _, issue := range rep.Issues {
 		fmt.Fprintf(stderr, "%s\n", i18n.Message(lang, string(domain.MsgCliIssueLine), issueString(lang, issue)))
 	}

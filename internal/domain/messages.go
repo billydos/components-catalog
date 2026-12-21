@@ -128,6 +128,7 @@ const (
 	MsgEngineAttrIntExpected          MsgID = "engine_attr_int_expected"
 	MsgEngineAttrNumExpected          MsgID = "engine_attr_num_expected"
 	MsgEngineAttrWhole                MsgID = "engine_attr_whole"
+	MsgEngineAttrFinite               MsgID = "engine_attr_finite"
 	MsgEngineAttrPositive             MsgID = "engine_attr_positive"
 	MsgEngineParamUnknown             MsgID = "engine_param_unknown"
 	MsgEngineParamInactive            MsgID = "engine_param_inactive"
@@ -140,11 +141,13 @@ const (
 	MsgValueKeysPairRequired          MsgID = "value_keys_pair_required"
 	MsgValueBoundRequired             MsgID = "value_bound_required"
 	MsgValueEnumInvalid               MsgID = "value_enum_invalid"
+	MsgValueKeyFinite                 MsgID = "value_key_finite"
 	MsgValueKeyPositive               MsgID = "value_key_positive"
 	MsgValueKeyCeiling                MsgID = "value_key_ceiling"
 	MsgValueMinMax                    MsgID = "value_min_max"
 	MsgCondDuplicate                  MsgID = "cond_duplicate"
 	MsgCondUnknown                    MsgID = "cond_unknown"
+	MsgCondFinite                     MsgID = "cond_finite"
 	MsgCondPositive                   MsgID = "cond_positive"
 	MsgCondNotAllowed                 MsgID = "cond_not_allowed"
 	MsgCondFixed                      MsgID = "cond_fixed"
@@ -195,6 +198,7 @@ const (
 	MsgMetaParamUnitForbidden         MsgID = "meta_param_unit_forbidden"
 	MsgMetaParamEnumRequired          MsgID = "meta_param_enum_required"
 	MsgMetaParamEnumOnly              MsgID = "meta_param_enum_only"
+	MsgMetaParamCeilingFinite         MsgID = "meta_param_ceiling_finite"
 	MsgMetaParamCeiling               MsgID = "meta_param_ceiling"
 	MsgMetaParamSortNegative          MsgID = "meta_param_sort_negative"
 	MsgMetaParamPriorityUnknown       MsgID = "meta_param_priority_unknown"
@@ -203,6 +207,7 @@ const (
 	MsgMetaParamRuleWrongLevel        MsgID = "meta_param_rule_wrong_level"
 	MsgMetaCondSetEmpty               MsgID = "meta_cond_set_empty"
 	MsgMetaCondMissing                MsgID = "meta_cond_missing"
+	MsgMetaCondFixedFinite            MsgID = "meta_cond_fixed_finite"
 	MsgMetaCondFixedOptional          MsgID = "meta_cond_fixed_optional"
 	MsgMetaAttrUnitMissing            MsgID = "meta_attr_unit_missing"
 	MsgMetaAttrUnitForbidden          MsgID = "meta_attr_unit_forbidden"
@@ -213,6 +218,11 @@ const (
 	MsgMetaAttrRuleRowMissing         MsgID = "meta_attr_rule_row_missing"
 	MsgMetaAttrRuleWrongLevel         MsgID = "meta_attr_rule_wrong_level"
 	MsgMetaAttrLocalizedType          MsgID = "meta_attr_localized_type"
+	MsgMetaFixedValueChanged          MsgID = "meta_fixed_value_changed"
+	MsgMetaParameterUnitChanged       MsgID = "meta_parameter_unit_changed"
+	MsgMetaAttributeUnitChanged       MsgID = "meta_attribute_unit_changed"
+	MsgMetaConditionUnitChanged       MsgID = "meta_condition_unit_changed"
+	MsgMetaStoredConflict             MsgID = "meta_stored_conflict"
 	MsgMetaAttrTypeChange             MsgID = "meta_attr_type_change"
 	MsgMetaNameNoRow                  MsgID = "meta_name_no_row"
 	MsgMetaNameField                  MsgID = "meta_name_field"
@@ -509,6 +519,9 @@ const (
 	MsgCliDeleteDryRun      MsgID = "cli_delete_dry_run"
 	MsgCliDeleted           MsgID = "cli_deleted"
 	MsgCliDryRunHead        MsgID = "cli_dry_run_head"
+	MsgCliWarningLine       MsgID = "cli_warning_line"
+	MsgCliUsageOptForce     MsgID = "cli_usage_opt_force"
+	MsgCliUsageOptForceDesc MsgID = "cli_usage_opt_force_desc"
 	MsgCliIssueLine         MsgID = "cli_issue_line"
 	MsgCliSystemLine        MsgID = "cli_system_line"
 	MsgCliVariantHead       MsgID = "cli_variant_head"
@@ -777,6 +790,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgEngineAttrIntExpected:              {},
 	MsgEngineAttrNumExpected:              {},
 	MsgEngineAttrWhole:                    {},
+	MsgEngineAttrFinite:                   {},
 	MsgEngineAttrPositive:                 {},
 	MsgEngineParamUnknown:                 {},
 	MsgEngineParamInactive:                {},
@@ -789,11 +803,13 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgValueKeysPairRequired:              {},
 	MsgValueBoundRequired:                 {},
 	MsgValueEnumInvalid:                   {},
+	MsgValueKeyFinite:                     {},
 	MsgValueKeyPositive:                   {},
 	MsgValueKeyCeiling:                    {},
 	MsgValueMinMax:                        {},
 	MsgCondDuplicate:                      {},
 	MsgCondUnknown:                        {},
+	MsgCondFinite:                         {},
 	MsgCondPositive:                       {},
 	MsgCondNotAllowed:                     {},
 	MsgCondFixed:                          {},
@@ -844,6 +860,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgMetaParamUnitForbidden:             {},
 	MsgMetaParamEnumRequired:              {},
 	MsgMetaParamEnumOnly:                  {},
+	MsgMetaParamCeilingFinite:             {},
 	MsgMetaParamCeiling:                   {},
 	MsgMetaParamSortNegative:              {},
 	MsgMetaParamPriorityUnknown:           {},
@@ -852,6 +869,7 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgMetaParamRuleWrongLevel:            {},
 	MsgMetaCondSetEmpty:                   {},
 	MsgMetaCondMissing:                    {},
+	MsgMetaCondFixedFinite:                {},
 	MsgMetaCondFixedOptional:              {},
 	MsgMetaAttrUnitMissing:                {},
 	MsgMetaAttrUnitForbidden:              {},
@@ -862,6 +880,11 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgMetaAttrRuleRowMissing:             {},
 	MsgMetaAttrRuleWrongLevel:             {},
 	MsgMetaAttrLocalizedType:              {},
+	MsgMetaFixedValueChanged:              {},
+	MsgMetaParameterUnitChanged:           {},
+	MsgMetaAttributeUnitChanged:           {},
+	MsgMetaConditionUnitChanged:           {},
+	MsgMetaStoredConflict:                 {},
 	MsgMetaAttrTypeChange:                 {},
 	MsgMetaNameNoRow:                      {},
 	MsgMetaNameField:                      {},
@@ -1146,6 +1169,9 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgCliDeleteDryRun:                    {},
 	MsgCliDeleted:                         {},
 	MsgCliDryRunHead:                      {},
+	MsgCliWarningLine:                     {},
+	MsgCliUsageOptForce:                   {},
+	MsgCliUsageOptForceDesc:               {},
 	MsgCliIssueLine:                       {},
 	MsgCliSystemLine:                      {},
 	MsgCliVariantHead:                     {},

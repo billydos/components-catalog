@@ -98,15 +98,21 @@ func (a *App) Close() error { return a.svc.Close() }
 // сайта (http.ServeMux: mux.Handle("/api/v1/", app.Handler())).
 func (a *App) Handler() http.Handler { return a.api.Handler() }
 
-// Snapshot возвращает актуальный снимок каталога (кэш с проверкой
-// catalog_revision на каждом обращении).
+// Snapshot возвращает отдельную копию актуального снимка каталога.
 func (a *App) Snapshot(ctx context.Context) (*Snapshot, error) {
-	return a.svc.Snapshot(ctx)
+	return a.svc.Services().Catalog.Snapshot(ctx)
 }
 
-// ReadView открывает согласованный снимок каталога и данных. После чтения
+// ReadView открывает согласованный снимок со своей копией каталога. После чтения
 // вызовите Close у снимка, чтобы освободить соединение.
-func (a *App) ReadView(ctx context.Context) (*ReadView, error) { return a.svc.ReadView(ctx) }
+func (a *App) ReadView(ctx context.Context) (*ReadView, error) {
+	view, err := a.svc.ReadView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	view.Snapshot = view.Snapshot.Clone()
+	return view, nil
+}
 
 // Revisions возвращает текущие счётчики catalog_revision и data_revision
 // (ETag REST — docs/plan/02-database.md §5.5).

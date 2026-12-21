@@ -192,6 +192,13 @@ func importFileErr(t *testing.T, app *service.App, path string, dryRun bool) (Re
 }
 
 func runImporterSuite(t *testing.T, factory configFactory) {
+	t.Run("CatalogForce", func(t *testing.T) {
+		testCatalogForce(t, factory)
+	})
+	t.Run("CatalogLateConflict", func(t *testing.T) { testCatalogLateConflict(t, factory) })
+	t.Run("CatalogCompatibility", func(t *testing.T) {
+		testCatalogCompatibility(t, factory)
+	})
 	t.Run("DryRunDoesNotWrite", func(t *testing.T) {
 		app := openApp(t, factory)
 		rep := importFile(t, app, dataPath(t, "transistors.jsonc"), true)

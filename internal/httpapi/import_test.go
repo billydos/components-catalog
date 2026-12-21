@@ -207,6 +207,10 @@ func TestImportHardErrors(t *testing.T) {
 		message string
 	}{
 		{"bogus=1", "unknown query parameter «bogus»"},
+		{"force=1", "parameter «force»: true or false is expected"},
+		{"force=True", "parameter «force»: true or false is expected"},
+		{"force=", "parameter «force»: true or false is expected"},
+		{"force=true&force=false", "query parameter «force» is set more than once"},
 		{"dry_run=1", "parameter «dry_run»: true or false is expected"},
 		{"dry_run=ture", "parameter «dry_run»: true or false is expected"},
 		{"dry_run=", "parameter «dry_run»: true or false is expected"},
@@ -473,4 +477,80 @@ func readAll(t *testing.T, r io.Reader) string {
 		t.Fatalf("чтение тела: %v", err)
 	}
 	return string(data)
+}
+
+func TestImportCatalogStoredConflict(t *testing.T) {
+	_, srv := newTestAPI(t, Config{})
+	const card = `{"transistors":{"name":"КТ315А","parameters":[{"parameter":"hfe","min":40,"Ic":1,"Vce":10}]}}`
+	status, body, _ := doImport(t, srv, "", ndjsonCT, card)
+	if status != http.StatusOK || decode[importReportJSON](t, body).Added != 1 {
+		t.Fatalf("создание записи: %d %s", status, body)
+	}
+	// Отклонённая секция каталога не мешает редактировать запись
+	// из того же файла по прежним правилам.
+	const change = `{"catalog":{"parameters":[{"code":"hfe","group":"electrical","value_type":"limits"}]}}`
+	input := change + "\n" + strings.Replace(card, "40", "41", 1)
+	for _, query := range []string{"?dry_run=true", ""} {
+		resp := rawRequest(t, srv, http.MethodPost, apiPrefix+"/import"+query,
+			strings.NewReader(input), map[string]string{"Accept-Language": "ru", "Content-Type": ndjsonCT})
+		rep := decode[importReportJSON](t, readAll(t, resp.Body))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || rep.CatalogApplied || rep.Updated != 1 || len(rep.Issues) != 1 {
+			t.Fatalf("импорт %q: %d %+v", query, resp.StatusCode, rep)
+		}
+		issue := rep.Issues[0]
+		if issue.Record != "" || issue.Line != 0 || issue.Code != string(domain.CodeInvalidImportFile) ||
+			!strings.Contains(issue.Message, "параметр «hfe»") || !strings.Contains(issue.Message, "КТ315А [Ic=1, Vce=10]") {
+			t.Fatalf("проблема каталога: %+v", issue)
+		}
+	}
+}
+
+func TestImportForce(t *testing.T) {
+	_, srv := newTestAPI(t, Config{})
+	const card = `{"transistors":{"name":"КТ315А","parameters":[{"parameter":"hfe","min":40,"Ic":1}]}}`
+	const incompatible = `{"catalog":{"parameters":[{"code":"hfe","group":"electrical","value_type":"limits","condition_sets":[{"items":[{"condition":"Ic","mode":"required"},{"condition":"Vce","mode":"required","fixed_value":5}]}]}]}}`
+	post := func(query, text string) importReportJSON {
+		t.Helper()
+		resp := rawRequest(t, srv, http.MethodPost, apiPrefix+"/import"+query, strings.NewReader(text),
+			map[string]string{"Accept-Language": "ru", "Content-Type": ndjsonCT})
+		defer resp.Body.Close() //nolint:errcheck — тестовый ответ
+		body := readAll(t, resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("импорт: %d %s", resp.StatusCode, body)
+		}
+		rep := decode[importReportJSON](t, body)
+		if rep.Issues == nil || rep.Warnings == nil {
+			t.Fatalf("ожидались массивы issues и warnings: %s", body)
+		}
+		return rep
+	}
+	if r := post("", card); r.Added != 1 || len(r.Warnings) != 0 {
+		t.Fatalf("создание: %+v", r)
+	}
+	// КТ315Б уже хранит Vce=10. Константа 5 несовместима с этим
+	// значением, пока нет альтернативного набора с явным Vce.
+	r := post("?force=true", incompatible)
+	if r.CatalogApplied || len(r.Warnings) != 0 || len(r.Issues) != 1 || !strings.Contains(r.Issues[0].Message, "КТ315Б") {
+		t.Fatalf("конфликт явного значения: %+v", r)
+	}
+	const explicit = `{"items":[{"condition":"Ic","mode":"required"},{"condition":"Vce","mode":"required"}]}`
+	change := strings.Replace(incompatible, `"condition_sets":[`, `"condition_sets":[`+explicit+",", 1)
+	for _, query := range []string{"", "?force=false", "?dry_run=true"} {
+		r := post(query, change)
+		if r.CatalogApplied || len(r.Warnings) != 0 || len(r.Issues) != 1 || r.Issues[0].Code != string(domain.CodeFixedValueChanged) {
+			t.Fatalf("без подтверждения: %+v", r)
+		}
+	}
+	for _, query := range []string{"?force=true&dry_run=true", "?force=true"} {
+		r := post(query, change)
+		if r.CatalogApplied != (query == "?force=true") || len(r.Issues) > 0 || len(r.Warnings) != 1 {
+			t.Fatalf("с подтверждением: %+v", r)
+		}
+		w := r.Warnings[0]
+		if w.Code != string(domain.CodeFixedValueChanged) || !strings.Contains(w.Message, "с {Vce=0} на {Vce=5}") ||
+			!strings.Contains(w.Message, "КТ315А") {
+			t.Fatalf("предупреждение: %+v", w)
+		}
+	}
 }

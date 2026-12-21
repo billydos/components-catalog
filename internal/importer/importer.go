@@ -32,6 +32,7 @@ type Report struct {
 	CatalogApplied bool // каталог изменён и записан секцией catalog файла
 	SourcesApplied bool // реестр источников изменён корневой секцией sources
 	Issues         []Issue
+	Warnings       []Issue // подтверждённые изменения каталога, не влияют на HasIssues
 }
 
 // HasIssues сообщает, были ли проблемы прогона.
@@ -119,7 +120,10 @@ func (m *Importer) importDocument(ctx context.Context, r io.Reader, name string,
 			catTree = catVal
 		}
 	}
-	plan := m.planCatalog(catTree, snap, &rep)
+	plan, err := m.planCatalog(ctx, catTree, snap, &rep, o)
+	if err != nil {
+		return rep, err
+	}
 	var srcTree value
 	if root.kind == kindObject {
 		if srcVal, ok := root.has("sources"); ok {
@@ -127,7 +131,6 @@ func (m *Importer) importDocument(ctx context.Context, r io.Reader, name string,
 		}
 	}
 	doc, issues := ReadDocument(root, plan.read)
-	rep.Issues = append(rep.Issues, issues...)
 	rep.Records = len(doc.Records) + doc.Rejected
 	rep.Rejected = doc.Rejected
 	o.recordsLoaded(rep.Records)
@@ -135,9 +138,9 @@ func (m *Importer) importDocument(ctx context.Context, r io.Reader, name string,
 	// sources (по присутствию ключа, а не по числу валидных defs —
 	// битая форма секции тоже занимает файл данных, не каталог).
 	if catalogOnly && rep.Records > 0 {
+		rep.Issues = append(rep.Issues, issues...)
 		return rep, domain.NewErrorf(domain.CodeInvalidImportFile, domain.MsgImportCatalogRecordsMixed)
 	}
-	srcPlan := m.planSources(srcTree, plan.read, &rep)
 	if catalogOnly && srcTree.kind != kindNull {
 		return rep, domain.NewErrorf(domain.CodeInvalidImportFile, domain.MsgImportCatalogSourcesMixed)
 	}
@@ -145,6 +148,15 @@ func (m *Importer) importDocument(ctx context.Context, r io.Reader, name string,
 	if err != nil {
 		return rep, err
 	}
+	if readSnap != plan.read && !catalog.RowsEqual(plan.read, readSnap) {
+		// Конкурентная запись могла помешать применить каталог. Например,
+		// в силе осталось старое имя секции.
+		doc, issues = ReadDocument(root, readSnap)
+		rep.Records = len(doc.Records) + doc.Rejected
+		rep.Rejected = doc.Rejected
+	}
+	rep.Issues = append(rep.Issues, issues...)
+	srcPlan := m.planSources(srcTree, readSnap, &rep)
 	if err := m.commitSources(ctx, srcPlan, readSnap, dryRun, &rep); err != nil {
 		return rep, err
 	}
@@ -194,18 +206,35 @@ func (m *Importer) importNDJSON(ctx context.Context, r io.Reader, name string,
 	sourcesSeen := false // после первой записи строки sources — ошибка порядка
 	sourcesTainted := false
 	var records []Record
-	flushCatalog := func() {
+	type pendingLine struct {
+		number int
+		tree   value
+	}
+	var pending []pendingLine
+	var deferRecords bool
+	readRecord := func(snap *catalog.Snapshot, v value, number int) {
+		rec, valid, issues := ReadRecordLine(snap, v, number)
+		rep.Issues = append(rep.Issues, issues...)
+		if valid {
+			records = append(records, rec)
+		} else {
+			rep.Rejected++
+		}
+	}
+	flushCatalog := func() error {
 		if catalogFlushed {
-			return
+			return nil
 		}
 		catalogFlushed = true
 		if catTainted {
 			// Ошибка слияния строк catalog: каталог не применяется, записи
 			// читаются по текущему снимку и получают собственные проблемы.
 			plan = catalogPlan{read: snap}
-			return
+			return nil
 		}
-		plan = m.planCatalog(catTree, snap, &rep)
+		plan, err = m.planCatalog(ctx, catTree, snap, &rep, o)
+		deferRecords = !dryRun && !catalogOnly && plan.changesRecordKeys(snap)
+		return err
 	}
 	for {
 		line, number, ok, err := sc.next()
@@ -297,29 +326,32 @@ func (m *Importer) importNDJSON(ctx context.Context, r io.Reader, name string,
 			srcItems = append(srcItems, srcVal)
 			continue
 		}
-		flushCatalog()
+		if err := flushCatalog(); err != nil {
+			return rep, err
+		}
 		sourcesSeen = true
-		rec, ok, issues := ReadRecordLine(plan.read, v, number)
-		rep.Issues = append(rep.Issues, issues...)
+		// Если импорт меняет ключи формата, результат проверки каталога
+		// при записи определит, по каким именам разобрать строки. Синтаксис
+		// проверен выше, поэтому до конца потока запись в БД не нужна.
+		if deferRecords {
+			pending = append(pending, pendingLine{number: number, tree: v})
+		} else {
+			readRecord(plan.read, v, number)
+		}
 		rep.Records++
 		o.recordRead(number, rep.Records)
-		if ok {
-			records = append(records, rec)
-		} else {
-			rep.Rejected++
-		}
 	}
-	flushCatalog()
+	if err := flushCatalog(); err != nil {
+		return rep, err
+	}
 	// Гейты catalogOnly — до применения каталога (и записей): обе
 	// проверки по присутствию, битые формы секций тоже занимают файл
-	// данных. Валидация sources — по гипотетическому снимку plan.read
-	// (секция catalog этого же файла могла ввести source_types);
-	// commitSources применит по свежему снимку БД.
+	// данных. Проверяем источники после решения по каталогу, поскольку
+	// секция catalog этого же файла могла ввести source_types.
 	sourcesPresent := len(srcItems) > 0 || sourcesTainted
 	if catalogOnly && rep.Records > 0 {
 		return rep, domain.NewErrorf(domain.CodeInvalidImportFile, domain.MsgImportCatalogRecordsMixed)
 	}
-	srcPlan := m.planSources(mergeSourceItems(srcItems, sourcesTainted), plan.read, &rep)
 	if catalogOnly && sourcesPresent {
 		return rep, domain.NewErrorf(domain.CodeInvalidImportFile, domain.MsgImportCatalogSourcesMixed)
 	}
@@ -327,6 +359,11 @@ func (m *Importer) importNDJSON(ctx context.Context, r io.Reader, name string,
 	if err != nil {
 		return rep, err
 	}
+	for i := range pending {
+		readRecord(readSnap, pending[i].tree, pending[i].number)
+		pending[i].tree = value{}
+	}
+	srcPlan := m.planSources(mergeSourceItems(srcItems, sourcesTainted), readSnap, &rep)
 	if err := m.commitSources(ctx, srcPlan, readSnap, dryRun, &rep); err != nil {
 		return rep, err
 	}
@@ -412,39 +449,63 @@ func mergeCatalogTrees(a, b value) (value, error) {
 // применения. Гейт — проблемы читателя (форма секции) и метасхемы
 // отключают применение целиком: частичное применение каталога запрещено.
 type catalogPlan struct {
+	opts  service.CatalogImportOptions
 	in    catalog.Input     // вход метасхемы (применяется при apply)
 	read  *catalog.Snapshot // снимок чтения записей (не применяется — текущий)
 	apply bool              // вход пригоден к применению
 }
 
-// planCatalog читает секцию catalog и валидирует её метасхемой без
-// записи в БД. read — снимок для чтения записей: при проблемах формы
-// либо метасхемы — текущий (каталог не будет применён, записи получат
-// собственные проблемы — полный список за прогон), иначе — гипотетический
-// (расширения каталога видимы проверке записей). Правило импорта (D14):
-// без name.en при создании кода или замене названия применение
-// отключается (то же правило повторяет Catalog.Import).
-func (m *Importer) planCatalog(tree value, cur *catalog.Snapshot, rep *Report) catalogPlan {
+// changesRecordKeys проверяет только справочники, по которым читатель
+// распознаёт ключи файла. Остальные изменения проверит сервис при записи.
+func (plan *catalogPlan) changesRecordKeys(cur *catalog.Snapshot) bool {
+	if !plan.apply {
+		return false
+	}
+	out := plan.read
+	if len(cur.Kinds) != len(out.Kinds) || len(cur.Systems) != len(out.Systems) || len(cur.Conditions) != len(out.Conditions) {
+		return true
+	}
+	for _, g := range plan.in.Groups {
+		if old, ok := cur.Group(g.Code); !ok || old.SectionName != g.SectionName {
+			return true
+		}
+	}
+	return false
+}
+
+// planCatalog проверяет форму секции, метасхему и совместимость
+// с сохранёнными значениями до чтения записей файла.
+func (m *Importer) planCatalog(ctx context.Context, tree value, cur *catalog.Snapshot, rep *Report, o *importOptions) (catalogPlan, error) {
 	if tree.kind == kindNull {
-		return catalogPlan{read: cur}
+		return catalogPlan{read: cur}, nil
 	}
 	in, issues := ReadCatalogSection(tree)
 	rep.Issues = append(rep.Issues, issues...)
-	out, probs := catalog.ApplyCatalog(cur, in)
-	if len(probs) == 0 {
-		// Правило названий — то же, что в Catalog.Import: отчёт и
-		// применение дают один вердикт.
-		probs = catalog.CheckImportNames(cur, in)
+	opts := service.CatalogImportOptions{Force: o.force}
+	// Обычный прогон получает предупреждения только по зафиксированной
+	// транзакции. Между планированием и записью данные могли измениться.
+	out, probs, warnings, err := m.app.PreviewCatalog(ctx, in, opts)
+	if err != nil {
+		return catalogPlan{}, err
+	}
+	if rep.DryRun && len(issues) == 0 {
+		for _, w := range warnings {
+			rep.addWarning(w)
+		}
 	}
 	for _, p := range probs {
 		iss := issuef(0, p.MsgID, p.Args...)
 		iss.Code = p.Code
 		rep.Issues = append(rep.Issues, iss)
 	}
-	if len(issues) > 0 || len(probs) > 0 {
-		return catalogPlan{in: in, read: cur}
+	if len(issues) > 0 {
+		return catalogPlan{read: cur}, nil
 	}
-	return catalogPlan{in: in, read: out, apply: true}
+	return catalogPlan{in: in, read: out, apply: len(probs) == 0, opts: opts}, nil
+}
+
+func (rep *Report) addWarning(w service.CatalogWarning) {
+	rep.Warnings = append(rep.Warnings, Issue{Code: w.Code, MsgID: w.MsgID, Args: w.Args, Message: w.Message})
 }
 
 // commitCatalog применяет план каталога: в dry-run — без записи (снимок
@@ -456,9 +517,18 @@ func (m *Importer) commitCatalog(ctx context.Context, plan catalogPlan,
 	if !plan.apply || dryRun {
 		return plan.read, nil
 	}
-	changed, err := m.app.Services().Catalog.Import(ctx, plan.in)
+	plan.opts.OnWarning = rep.addWarning
+	changed, err := m.app.Services().Catalog.ImportWithOptions(ctx, plan.in, plan.opts)
 	if err != nil {
-		return nil, err
+		// После предварительной проверки другой писатель мог добавить
+		// несовместимое значение. Это тоже проблема корневого уровня.
+		de, ok := domain.AsError(err)
+		if !ok || (de.Code != domain.CodeInvalidImportFile && de.Code != domain.CodeFixedValueChanged && de.Code != domain.CodeUnitChanged) {
+			return nil, err
+		}
+		iss := issuef(0, de.MsgID, de.Args...)
+		iss.Code = de.Code
+		rep.Issues = append(rep.Issues, iss)
 	}
 	rep.CatalogApplied = changed
 	return m.app.Snapshot(ctx)
@@ -476,9 +546,7 @@ type sourcesPlan struct {
 }
 
 // planSources читает корневую секцию sources и валидирует определения
-// по снимку (read — гипотетический снимок чтения записей: типы
-// источников может вводить секция catalog этого же файла) без записи
-// в БД.
+// по итоговому снимку. При контрольном прогоне снимок гипотетический.
 func (m *Importer) planSources(tree value, read *catalog.Snapshot, rep *Report) sourcesPlan {
 	if tree.kind == kindNull {
 		return sourcesPlan{}
