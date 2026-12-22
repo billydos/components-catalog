@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,6 +89,81 @@ func runSourcesSuite(t *testing.T, factory configFactory) {
 		}
 	})
 
+	t.Run("NullSourceEdits", func(t *testing.T) {
+		app := openApp(t, factory)
+		ctx := t.Context()
+		if rep := importFile(t, app, writeSourcesFile(t, sourcesFileBody), false); rep.HasIssues() {
+			t.Fatal(rep.Issues)
+		}
+		_, rev, err := app.Revisions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// В первой строке достаточно полей для полной замены, при которой
+		// пропали бы авторы и год. Во второй строке указан только код.
+		const noop = `{"sources":[
+			{"code":"ba8082","title":"Полупроводниковые приборы","type":"handbook","urls_add":null},
+			{"code":"ds_kt315b","authors_remove":null}
+		]}`
+		for _, dry := range []bool{true, false} {
+			rep := importFile(t, app, writeSourcesFile(t, noop), dry)
+			if rep.HasIssues() || rep.SourcesApplied {
+				t.Fatalf("пустые операции, dry=%v: %+v", dry, rep)
+			}
+		}
+		if _, now, err := app.Revisions(ctx); err != nil || rev != now {
+			t.Fatalf("ревизия изменилась: %d → %d (%v)", rev, now, err)
+		}
+		const change = `{"sources":[{"code":"ba8082","authors_add":null,"authors":["А. В. Баюков"]}]}`
+		rep := importFile(t, app, writeSourcesFile(t, change), false)
+		if rep.HasIssues() || !rep.SourcesApplied {
+			t.Fatalf("замена авторов с пустой операцией: %+v", rep)
+		}
+		got, err := app.Services().Sources.GetByCode(ctx, "ba8082")
+		if err != nil || got == nil || !slices.Equal(got.Authors, []string{"А. В. Баюков"}) ||
+			got.Year == nil || *got.Year != 1982 || got.Publisher != "Энергоиздат" || got.Edition != "2-е" {
+			t.Fatalf("источник после изменения: %+v (%v)", got, err)
+		}
+	})
+
+	t.Run("ConcurrentSourceEdits", func(t *testing.T) {
+		app := openApp(t, factory)
+		ctx := t.Context()
+		if rep := importFile(t, app, writeSourcesFile(t, sourcesFileBody), false); rep.HasIssues() {
+			t.Fatal(rep.Issues)
+		}
+		snap, err := app.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := app.Services().Sources
+		start := make(chan struct{})
+		editors := []string{"Петров", "Орлов", "Ветров", "Андреев"}
+		errs := make(chan error, len(editors))
+		for _, editor := range editors {
+			go func() {
+				<-start
+				_, err := svc.Apply(ctx, []service.SourceInput{{Code: "ba8082", EditorsAdd: []string{editor}}}, snap)
+				errs <- err
+			}()
+		}
+		close(start)
+		for range editors {
+			if err := <-errs; err != nil {
+				t.Error(err)
+			}
+		}
+		got, err := svc.GetByCode(ctx, "ba8082")
+		if err != nil || got == nil {
+			t.Fatalf("чтение источника: %+v (%v)", got, err)
+		}
+		slices.Sort(got.Editors)
+		slices.Sort(editors)
+		if !slices.Equal(got.Editors, editors) || len(got.Authors) != 2 {
+			t.Fatalf("потеряны изменения: %+v", got)
+		}
+	})
+
 	t.Run("DryRunPendingCodes", func(t *testing.T) {
 		// Dry-run: реестр не применяется, ссылка на код этого же файла
 		// валидна (pending), записи считаются добавленными без записи.
@@ -100,6 +176,78 @@ func runSourcesSuite(t *testing.T, factory configFactory) {
 		n, err := app.Services().Sources.ListSources(context.Background())
 		if err != nil || len(n) != 0 {
 			t.Fatalf("dry-run применил реестр: %d (%v)", len(n), err)
+		}
+	})
+
+	t.Run("DryRunSourcePruning", func(t *testing.T) {
+		const (
+			linkA       = `{"name":"КТ315А","sources":["book"]}`
+			linkB       = `{"name":"КТ315Б","sources":["book"]}`
+			clearA      = `{"name":"КТ315А","sources":[]}`
+			clearB      = `{"name":"КТ315Б","sources":[]}`
+			removeA     = `{"name":"КТ315А","sources_remove":["book"]}`
+			removeB     = `{"name":"КТ315Б","sources_remove":["book"]}`
+			replaceNote = `{"name":"КТ315А","sources":[{"code":"book","note":"с. 5"}]}`
+		)
+		// Последнюю ссылку снимают двумя способами. Только полная
+		// замена удаляет осиротевшее определение из реестра.
+		for _, tc := range []struct {
+			name    string
+			seed    string
+			changes string
+			pruned  bool
+		}{
+			{"Clear", linkA, clearA, true},
+			{"Remove", linkA, removeA, false},
+			{"NoteThenRemove", linkA, replaceNote + "," + removeA, false},
+			{"Shared", linkA + "," + linkB, clearA, false},
+			{"NewLink", linkA, linkB + "," + clearA, false},
+			{"ClearBoth", linkA + "," + linkB, clearA + "," + clearB, true},
+			{"RemoveThenClear", linkA + "," + linkB, removeA + "," + clearB, true},
+			{"ClearThenRemove", linkA + "," + linkB, clearA + "," + removeB, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				app := openApp(t, factory)
+				ctx := t.Context()
+				seed := `{"sources":[{"code":"book","type":"book","title":"X"}],"transistors":[` + tc.seed + `]}`
+				if rep := importFile(t, app, writeSourcesFile(t, seed), false); rep.HasIssues() {
+					t.Fatal(rep.Issues)
+				}
+				_, rev, err := app.Revisions(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := writeSourcesFile(t, `{"transistors":[`+tc.changes+`,{"name":"КТ315В","sources_add":["book"]}]}`)
+				dry := importFile(t, app, path, true)
+				if _, now, err := app.Revisions(ctx); err != nil || rev != now {
+					t.Fatalf("ревизия после dry-run: %d → %d (%v)", rev, now, err)
+				}
+				rep := importFile(t, app, path, false)
+				if dry.Added != rep.Added || dry.Updated != rep.Updated || dry.Skipped != rep.Skipped ||
+					dry.Rejected != rep.Rejected || dry.HasIssues() != rep.HasIssues() {
+					t.Fatalf("dry-run: %+v, импорт: %+v", dry, rep)
+				}
+				for _, result := range []Report{dry, rep} {
+					if tc.pruned {
+						if result.Rejected != 1 || len(result.Issues) != 1 ||
+							result.Issues[0].Record != "КТ315В" || result.Issues[0].Code != domain.CodeUnknownSource {
+							t.Fatalf("ожидался отказ для КТ315В: %+v", result)
+						}
+					} else if result.HasIssues() || result.Rejected != 0 {
+						t.Fatalf("повторная ссылка должна быть разрешена: %+v", result)
+					}
+				}
+				src, err := app.Services().Sources.GetByCode(ctx, "book")
+				if err != nil || (src == nil) != tc.pruned {
+					t.Fatalf("источник после импорта: %+v (%v)", src, err)
+				}
+				if !tc.pruned {
+					card := mustCard(t, app, "КТ315В")
+					if len(card.Sources) != 1 || card.Sources[0].Code != "book" {
+						t.Fatalf("потеряна ссылка: %+v", card.Sources)
+					}
+				}
+			})
 		}
 	})
 

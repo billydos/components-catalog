@@ -371,9 +371,9 @@ func (a *API) writeErr(w *responseWriter, r *http.Request, err error) {
 // независимо от контекста.
 func statusFor(code domain.Code, inQuery bool) int {
 	switch code {
-	case domain.CodeNotFound:
+	case domain.CodeNotFound, domain.CodeVariantNotFound:
 		return http.StatusNotFound
-	case domain.CodeAlreadyExists, domain.CodeRecordConflict:
+	case domain.CodeAlreadyExists, domain.CodeRecordConflict, domain.CodeAddConflict, domain.CodeVariantConflict:
 		return http.StatusConflict
 	case domain.CodeSourceInUse:
 		return http.StatusConflict

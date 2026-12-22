@@ -299,6 +299,17 @@ FROM sources WHERE id IN `+inList("id", chunk, args), args)
 
 // Чтение.
 
+// SourceRefCount возвращает число записей, ссылающихся на источник.
+// Для отсутствующего кода результат равен нулю.
+func (tx *Tx) SourceRefCount(ctx context.Context, code string) (int, error) {
+	var count int
+	err := tx.queryRow(ctx, `
+SELECT COUNT(*) FROM device_sources ds
+JOIN sources s ON s.id = ds.source_id
+WHERE s.code = @code`, map[string]any{"code": code}).Scan(&count)
+	return count, err
+}
+
 // FindSourceID ищет строку реестра по коду (разрешение ссылок записей);
 // false — код не найден.
 func (t *Tx) FindSourceID(ctx context.Context, code string) (int64, bool, error) {
@@ -613,13 +624,14 @@ VALUES (@id, @pos, @url)`,
 
 // ReplaceDeviceSources заменяет ссылки записи на источники целиком
 // (секция sources записи): связи пересоздаются, источники этой записи,
-// оставшиеся без единой связи, удаляются (адресная чистка сирот —
+// оставшиеся без единой связи, удаляются при prune (адресная чистка сирот —
 // по образцу производителей; индекс idx_device_sources_source держит
 // проверку «без связей» точечной). Строки, вставленные параллельным
 // писателем в той же записи и не видные DELETE этого вызова,
 // сохраняются.
-func (t *Tx) ReplaceDeviceSources(ctx context.Context, deviceID int64, refs []DeviceSourceRef) error {
-	old, err := t.sourcesOf(ctx, deviceID)
+func (t *Tx) ReplaceDeviceSources(ctx context.Context, deviceID int64, refs []DeviceSourceRef, prune bool) error {
+	// Замена ссылок уже удерживает блокировки и прежних, и новых кодов.
+	old, _, err := t.linkedSources(ctx, deviceID)
 	if err != nil {
 		return err
 	}
@@ -641,6 +653,9 @@ VALUES (@id, @source, @note, @sort)`,
 		}
 		linked[ref.SourceID] = true
 	}
+	if !prune {
+		return nil
+	}
 	candidates := make([]int64, 0, len(old))
 	for _, sid := range old {
 		if !linked[sid] {
@@ -650,25 +665,40 @@ VALUES (@id, @source, @note, @sort)`,
 	return t.deleteOrphanSources(ctx, candidates)
 }
 
-// sourcesOf возвращает id источников записи до замены/удаления —
-// кандидаты адресной чистки сирот.
-func (t *Tx) sourcesOf(ctx context.Context, deviceID int64) ([]int64, error) {
-	rows, err := t.query(ctx,
-		`SELECT source_id FROM device_sources WHERE device_id = @id`,
-		map[string]any{"id": deviceID})
+// sourcesOf блокирует источники перед каскадным удалением связей.
+// Проверка сирот учитывает результат завершившегося писателя.
+func (tx *Tx) sourcesOf(ctx context.Context, deviceID int64) ([]int64, error) {
+	ids, codes, err := tx.linkedSources(ctx, deviceID)
 	if err != nil {
 		return nil, err
 	}
+	if err := tx.LockSources(ctx, codes); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (tx *Tx) linkedSources(ctx context.Context, deviceID int64) ([]int64, []string, error) {
+	rows, err := tx.query(ctx, `
+SELECT s.id, s.code FROM device_sources ds
+JOIN sources s ON s.id = ds.source_id
+WHERE ds.device_id = @id`, map[string]any{"id": deviceID})
+	if err != nil {
+		return nil, nil, err
+	}
 	defer rows.Close()
-	var out []int64
+	var ids []int64
+	var codes []string
 	for rows.Next() {
 		var sid int64
-		if err := rows.Scan(&sid); err != nil {
-			return nil, err
+		var code string
+		if err := rows.Scan(&sid, &code); err != nil {
+			return nil, nil, err
 		}
-		out = append(out, sid)
+		ids = append(ids, sid)
+		codes = append(codes, code)
 	}
-	return out, rows.Err()
+	return ids, codes, rows.Err()
 }
 
 // deleteOrphanSources удаляет перечисленные источники без единой связи:

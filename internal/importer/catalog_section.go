@@ -90,7 +90,18 @@ func (r *catReader) rows(section string, v value) ([]value, bool) {
 		r.fail(domain.MsgImportCatalogRowsArray, section)
 		return nil, false
 	}
-	return v.items, true
+	if section == "designation_system_kinds" || section == "kind_validation_rules" {
+		return v.items, true
+	}
+	rows := make([]value, 0, len(v.items))
+	for _, row := range v.items {
+		if slices.ContainsFunc(row.members, func(m member) bool { return editKey(m.name) }) {
+			r.definitionEdit(section, row)
+		} else {
+			rows = append(rows, row)
+		}
+	}
+	return rows, true
 }
 
 // checkKeys — известность полей объекта строки подраздела.

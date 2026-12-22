@@ -44,7 +44,7 @@ func (e *Engine) ValidateDevice(d *Device) []Problem {
 	probs = append(probs, e.validateAttributes(d.Kind, d.Attributes)...)
 	probs = append(probs, e.validateValues(d.Kind, d.Values)...)
 	if len(d.Variants) > 0 {
-		if !e.kindAllowsVariants(d.Kind) {
+		if !e.KindAllowsVariants(d.Kind) {
 			probs = append(probs, ruleProblem(domain.MsgEngineKindNoVariants, string(d.Kind)))
 		}
 		for i := range d.Variants {
@@ -619,10 +619,10 @@ func (e *Engine) runKindRules(d *Device) []Problem {
 	return probs
 }
 
-// kindAllowsVariants — класс поддерживает исполнения, только если к нему
+// KindAllowsVariants — класс поддерживает исполнения, только если к нему
 // привязано правило с семантикой исполнений (D6: конденсаторы — матрица
 // номиналов, резисторы — ряд мощностей; транзисторы/диоды — без вариантов).
-func (e *Engine) kindAllowsVariants(kind domain.Kind) bool {
+func (e *Engine) KindAllowsVariants(kind domain.Kind) bool {
 	for _, code := range e.snap.RulesForKind(kind) {
 		if r, ok := RuleByCode(code); ok {
 			if dr, ok := r.(DeviceRule); ok && dr.AllowsVariants() {
@@ -633,13 +633,23 @@ func (e *Engine) kindAllowsVariants(kind domain.Kind) bool {
 	return false
 }
 
+// ValueKey возвращает ключ строки для точечного изменения секции.
+func (s *Snapshot) ValueKey(v ParameterValue) string {
+	p, ok := s.Parameter(v.Parameter)
+	if !ok {
+		return v.Parameter
+	}
+	return valueKey(p, &v)
+}
+
 // valueKey — канонический ключ значения для контроля дубликатов
 // «параметр + одинаковые условия» (docs/plan/02-database.md §2.3).
 // Enum-параметры многозначны (ряды номиналов): ключ включает значение.
 func valueKey(p *ParameterDef, v *ParameterValue) string {
-	key := v.Parameter + "|" + conditionKey(v.Conditions)
+	// Введённые через каталог коды и значения enum могут содержать разделитель.
+	key := strconv.Quote(v.Parameter) + "|" + conditionKey(v.Conditions)
 	if p.ValueType == ValueEnum && v.Text != nil {
-		key += "|" + *v.Text
+		key += "|" + strconv.Quote(*v.Text)
 	}
 	return key
 }

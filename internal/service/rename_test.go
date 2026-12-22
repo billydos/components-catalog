@@ -120,6 +120,23 @@ func suiteRename(t *testing.T, factory configFactory) {
 		t.Fatalf("событие: %+v", ev)
 	}
 
+	t.Run("смена системы и явные поля", func(t *testing.T) {
+		const name = "2N3906"
+		mustUpsert(t, svc, DeviceInput{Kind: kind, Name: name, System: domain.SystemJedec})
+		next, err := svc.Rename(ctx, renameSource(t, svc, name), DeviceInput{
+			Kind: kind, Name: "ПРОБА33", System: domain.SystemOther,
+			FieldsAdd: []domain.Field{domain.TextField("series", "ПРОБА")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f, ok := next.FieldByName("series"); !ok || f.Text != "ПРОБА" {
+			t.Fatalf("перенос полей: %+v", next.Fields)
+		}
+		if _, ok := next.FieldByName("dev_number"); ok {
+			t.Fatalf("остался номер JEDEC: %+v", next.Fields)
+		}
+	})
 	t.Run("смена системы без изменения адреса", func(t *testing.T) {
 		const address = "2N3904"
 		mustUpsert(t, svc, DeviceInput{Kind: kind, Name: address, System: domain.SystemOther,

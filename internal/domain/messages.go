@@ -385,6 +385,14 @@ const (
 
 	// Сообщения сервисного слоя (internal/service).
 	MsgSvcRecordNameMissing     MsgID = "svc_record_name_missing"
+	MsgEditAddress              MsgID = "edit_address"
+	MsgEditInvalid              MsgID = "edit_invalid"
+	MsgEditMissing              MsgID = "edit_missing"
+	MsgEditConflict             MsgID = "edit_conflict"
+	MsgVariantConflict          MsgID = "variant_conflict"
+	MsgVariantMissing           MsgID = "variant_missing"
+	MsgVariantLabelRequired     MsgID = "variant_label_required"
+	MsgEditKinds                MsgID = "edit_kinds"
 	MsgSvcRecordConflict        MsgID = "svc_record_conflict"
 	MsgSvcRenameVersion         MsgID = "svc_rename_version"
 	MsgSvcRenameUnchanged       MsgID = "svc_rename_unchanged"
@@ -1039,6 +1047,14 @@ var msgRegistry = map[MsgID]struct{}{
 	MsgStorageCommitReadOnly:              {},
 	MsgSeedFailed:                         {},
 	MsgSvcRecordNameMissing:               {},
+	MsgEditAddress:                        {},
+	MsgEditInvalid:                        {},
+	MsgEditMissing:                        {},
+	MsgEditConflict:                       {},
+	MsgVariantConflict:                    {},
+	MsgVariantMissing:                     {},
+	MsgVariantLabelRequired:               {},
+	MsgEditKinds:                          {},
 	MsgSvcRecordConflict:                  {},
 	MsgSvcRenameVersion:                   {},
 	MsgSvcRenameUnchanged:                 {},

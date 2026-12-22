@@ -156,7 +156,7 @@ func (m *Importer) importDocument(ctx context.Context, r io.Reader, name string,
 		rep.Rejected = doc.Rejected
 	}
 	rep.Issues = append(rep.Issues, issues...)
-	srcPlan := m.planSources(srcTree, readSnap, &rep)
+	srcPlan := m.planSources(ctx, srcTree, readSnap, &rep)
 	if err := m.commitSources(ctx, srcPlan, readSnap, dryRun, &rep); err != nil {
 		return rep, err
 	}
@@ -363,7 +363,7 @@ func (m *Importer) importNDJSON(ctx context.Context, r io.Reader, name string,
 		readRecord(readSnap, pending[i].tree, pending[i].number)
 		pending[i].tree = value{}
 	}
-	srcPlan := m.planSources(mergeSourceItems(srcItems, sourcesTainted), readSnap, &rep)
+	srcPlan := m.planSources(ctx, mergeSourceItems(srcItems, sourcesTainted), readSnap, &rep)
 	if err := m.commitSources(ctx, srcPlan, readSnap, dryRun, &rep); err != nil {
 		return rep, err
 	}
@@ -465,7 +465,7 @@ func (plan *catalogPlan) changesRecordKeys(cur *catalog.Snapshot) bool {
 	if len(cur.Kinds) != len(out.Kinds) || len(cur.Systems) != len(out.Systems) || len(cur.Conditions) != len(out.Conditions) {
 		return true
 	}
-	for _, g := range plan.in.Groups {
+	for _, g := range out.Groups {
 		if old, ok := cur.Group(g.Code); !ok || old.SectionName != g.SectionName {
 			return true
 		}
@@ -523,7 +523,7 @@ func (m *Importer) commitCatalog(ctx context.Context, plan catalogPlan,
 		// После предварительной проверки другой писатель мог добавить
 		// несовместимое значение. Это тоже проблема корневого уровня.
 		de, ok := domain.AsError(err)
-		if !ok || (de.Code != domain.CodeInvalidImportFile && de.Code != domain.CodeFixedValueChanged && de.Code != domain.CodeUnitChanged) {
+		if !ok || (de.Code != domain.CodeAddConflict && de.Code != domain.CodeValidationFailed && de.Code != domain.CodeInvalidImportFile && de.Code != domain.CodeFixedValueChanged && de.Code != domain.CodeUnitChanged) {
 			return nil, err
 		}
 		iss := issuef(0, de.MsgID, de.Args...)
@@ -547,7 +547,7 @@ type sourcesPlan struct {
 
 // planSources читает корневую секцию sources и валидирует определения
 // по итоговому снимку. При контрольном прогоне снимок гипотетический.
-func (m *Importer) planSources(tree value, read *catalog.Snapshot, rep *Report) sourcesPlan {
+func (m *Importer) planSources(ctx context.Context, tree value, read *catalog.Snapshot, rep *Report) sourcesPlan {
 	if tree.kind == kindNull {
 		return sourcesPlan{}
 	}
@@ -558,7 +558,7 @@ func (m *Importer) planSources(tree value, read *catalog.Snapshot, rep *Report) 
 	// проблемами формы (как метасхема у секции catalog — полный список
 	// за один прогон).
 	apply := len(issues) == 0
-	if err := m.app.Services().Sources.ValidateSourceDefs(defs, read); err != nil {
+	if err := m.app.Services().Sources.Preview(ctx, defs, read); err != nil {
 		iss := issuef(0, domain.MsgInternalError, err.Error())
 		if de, ok := domain.AsError(err); ok {
 			iss = issuef(0, de.MsgID, de.Args...)
@@ -588,19 +588,27 @@ func (m *Importer) commitSources(ctx context.Context, plan sourcesPlan, read *ca
 	}
 	changed, err := m.app.Services().Sources.Apply(ctx, plan.defs, read)
 	if err != nil {
+		if de, ok := domain.AsError(err); ok && (de.Code == domain.CodeValidationFailed || de.Code == domain.CodeUnknownSource) {
+			iss := issuef(0, de.MsgID, de.Args...)
+			iss.Code = de.Code
+			rep.Issues = append(rep.Issues, iss)
+			return nil
+		}
 		return err
 	}
 	rep.SourcesApplied = changed
 	return nil
 }
 
-// pendingRecord — запись в многопроходной очереди применения: последняя
-// ошибка (разрешение аналога) и признак холостого создания без секции
-// аналогов (взаимные ссылки).
+type recordKey struct {
+	kind domain.Kind
+	name string
+}
+
 type pendingRecord struct {
 	rec     Record
+	key     recordKey
 	lastErr error
-	created bool
 }
 
 // applyRecords применяет записи: многопроходное разрешение исходящих
@@ -620,91 +628,31 @@ func (m *Importer) applyRecords(ctx context.Context, records []Record, snap *cat
 	if len(records) == 0 {
 		return
 	}
-	pendingRecords := make(map[domain.Kind]map[string]bool, 4)
-	for _, rec := range records {
-		canonical, err := domain.Canonicalize(rec.Input.Name)
-		if err != nil {
-			continue // проблема записи даст её собственное применение
-		}
-		byKind, ok := pendingRecords[rec.Kind]
-		if !ok {
-			byKind = make(map[string]bool)
-			pendingRecords[rec.Kind] = byKind
-		}
-		byKind[canonical] = true
-	}
-	// Предикат «обозначение — запись этого файла» (цели холостого
-	// создания при разрыве тупика взаимных ссылок).
-	recordsFn := func(kind domain.Kind, designation string) bool {
-		return pendingRecords[kind][designation]
-	}
-
-	// Симуляция применённой части прогона (dry-run): реальный импорт
-	// применяет записи по порядку файла, и конфликты уникальности
-	// синонимов видны из БД; dry-run не пишет — обозначения применённых
-	// записей (created) и заявки их синонимов (synClaims) регистрируются
-	// после успешной проверки записи (отвергнутая запись не применяется —
-	// её синонимы никому не мешают), проходы разрешения — как у
-	// реального прогона.
-	created := make(map[domain.Kind]map[string]bool)
-	synClaims := make(map[domain.Kind]map[string]string)
-	createdFn := func(kind domain.Kind, designation string) bool {
-		return created[kind][designation]
-	}
-	pending := service.PendingDesignations{
-		Records: createdFn,
-		Created: createdFn,
-		Synonym: func(kind domain.Kind, designation string) (string, bool) {
-			owner, claimed := synClaims[kind][designation]
-			return owner, claimed
-		},
-		Sources: func(code string) bool {
-			return sourceCodes[code]
-		},
-	}
-	filePending := service.PendingDesignations{Records: recordsFn}
-	applyClaim := func(rec Record) {
-		owner, err := domain.Canonicalize(rec.Input.Name)
-		if err != nil {
-			return // успешная проверка записи гарантирует разбор
-		}
-		if created[rec.Kind] == nil {
-			created[rec.Kind] = make(map[string]bool)
-		}
-		created[rec.Kind][owner] = true
-		if rec.Input.Synonyms == nil {
-			return
-		}
-		if synClaims[rec.Kind] == nil {
-			synClaims[rec.Kind] = make(map[string]string)
-		}
-		for _, s := range *rec.Input.Synonyms {
-			canonical, err := domain.Canonicalize(s.Designation)
-			if err != nil {
-				continue
-			}
-			synClaims[rec.Kind][canonical] = owner
-		}
+	var preview *service.PendingDesignations
+	if dryRun {
+		pending := service.NewImportPreview(sourceCodes)
+		preview = &pending
 	}
 	// upsert — применение записи текущего режима: реальный прогон пишет,
 	// dry-run проверяет по снимку с симуляцией применённой части.
 	upsert := func(in service.DeviceInput) (service.Outcome, error) {
 		if dryRun {
-			return m.app.Services().Devices.DryRun(ctx, in, snap, pending)
+			return m.app.Services().Devices.DryRun(ctx, in, snap, *preview)
 		}
 		return m.app.Services().Devices.Upsert(ctx, in)
 	}
-	hollowClaim := func(p *pendingRecord) {
-		if dryRun {
-			applyClaim(p.rec)
-		}
-	}
-
 	queue := make([]*pendingRecord, 0, len(records))
 	for i := range records {
-		queue = append(queue, &pendingRecord{rec: records[i]})
+		rec := records[i]
+		in := rec.Input
+		p, err := domain.ParseDesignationForSystem(in.Name, in.System, in.Kind)
+		key := recordKey{rec.Kind, p.Designation}
+		if err != nil {
+			key.name = in.Name
+		}
+		queue = append(queue, &pendingRecord{rec: rec, key: key})
 	}
-	recordOutcome := func(rec Record, outcome service.Outcome) {
+	recordOutcome := func(outcome service.Outcome) {
 		switch outcome {
 		case service.OutcomeAdded:
 			rep.Added++
@@ -715,174 +663,174 @@ func (m *Importer) applyRecords(ctx context.Context, records []Record, snap *cat
 		}
 		o.appliedOutcome()
 	}
-	// withdrawClaim отзывает заявку записи в симуляции применённой части
-	// dry-run — зеркалирует компенсирующее удаление реального прогона:
-	// холостая запись отвергнута, её обозначение и заявленные синонимы
-	// перестают существовать для последующих проходов.
-	withdrawClaim := func(rec Record) {
-		owner, err := domain.Canonicalize(rec.Input.Name)
-		if err != nil {
-			return
-		}
-		if created[rec.Kind] != nil {
-			delete(created[rec.Kind], owner)
-		}
-		if rec.Input.Synonyms == nil {
-			return
-		}
-		for _, s := range *rec.Input.Synonyms {
-			canonical, err := domain.Canonicalize(s.Designation)
-			if err != nil {
-				continue
-			}
-			if o, claimed := synClaims[rec.Kind][canonical]; claimed && o == owner {
-				delete(synClaims[rec.Kind], canonical)
-			}
-		}
-	}
-	// recordIssue выводит запись из очереди проблемой прогона; холостое
-	// создание компенсируется удалением — контракт «запись не применяется
-	// вовсе» (холостое создание в отчёт не входило; dry-run ничего не
-	// писал — компенсация ограничивается отзывом заявки в симуляции).
-	// Штатное удаление двигает data_revision, поэтому отвергнутая запись
-	// оставляет шум в счётчике ревизий — принятый компромисс:
-	// служебного пути записи мимо счётчика ревизий нет, целостность
-	// отчёта важнее точности счётчика. Ошибка компенсации — проблема
-	// прогона, а не тихая потеря.
 	recordIssue := func(p *pendingRecord, err error) {
 		rep.Rejected++
 		rep.Issues = append(rep.Issues, issueFromError(p.rec, err))
 		o.appliedOutcome()
-		if dryRun {
-			if p.created {
-				withdrawClaim(p.rec)
-			}
-			return
-		}
-		if !p.created {
-			return
-		}
-		if _, derr := m.app.Services().Devices.Delete(ctx, p.rec.Kind, p.rec.Input.Name); derr != nil {
-			iss := issuef(p.rec.Line, domain.MsgInternalError, derr.Error())
-			iss.Record = p.rec.Input.Name
-			rep.Issues = append(rep.Issues, iss)
-		}
 	}
 
-	// Проходы повторяются, пока прогресс есть: ссылка на позднейшую запись
-	// файла разрешается после её применения (dry-run — после регистрации
-	// в симуляции применённого). Взаимные ссылки (A → B и B → A в одном
-	// файле) блокируют друг друга — цикл разрывает холостое создание
-	// одной из записей без секции аналогов (03 §8: импорт воспроизводит
-	// состояние независимо от порядка записей).
+	// Пока первая правка ждёт аналог, следующие правки той же
+	// карточки не могут её обогнать.
 	for len(queue) > 0 {
-		progress := false
+		blocked := make(map[recordKey]bool)
 		var next []*pendingRecord
 		for _, p := range queue {
-			outcome, err := upsert(p.rec.Input)
-			if err != nil && isAnalogNotFound(err) {
-				p.lastErr = err
+			if blocked[p.key] {
 				next = append(next, p)
 				continue
 			}
+			outcome, err := upsert(p.rec.Input)
 			switch {
+			case isAnalogNotFound(err):
+				p.lastErr = err
+				blocked[p.key] = true
+				next = append(next, p)
 			case err != nil:
 				recordIssue(p, err)
-			case p.created:
-				// Запись создана холостым применением — в этом прогоне она новая.
-				rep.Added++
-				o.appliedOutcome()
 			default:
-				if dryRun {
-					applyClaim(p.rec)
+				recordOutcome(outcome)
+			}
+		}
+		if len(next) == len(queue) {
+			done := m.resolveWaiting(ctx, next, snap, preview, recordIssue, recordOutcome)
+			queue = queue[:0]
+			for _, p := range next {
+				if !done[p] {
+					queue = append(queue, p)
 				}
-				recordOutcome(p.rec, outcome)
 			}
-			progress = true
-		}
-		queue = next
-		if progress || len(queue) == 0 {
-			continue
-		}
-		var advanced bool
-		queue, advanced = m.breakAnalogDeadlock(ctx, queue, filePending, upsert, hollowClaim, recordIssue)
-		if !advanced {
-			break
+		} else {
+			queue = next
 		}
 	}
+}
+
+// resolveWaiting разбирает очередь без прогресса. Отсутствующие цели
+// дают ошибку их владельцам. Взаимные ссылки новых записей одного
+// класса разрешаются внутри одной транзакции.
+func (m *Importer) resolveWaiting(ctx context.Context, queue []*pendingRecord, snap *catalog.Snapshot, preview *service.PendingDesignations,
+	reject func(*pendingRecord, error), success func(service.Outcome)) map[*pendingRecord]bool {
+	first := make(map[recordKey]*pendingRecord)
 	for _, p := range queue {
-		// Компенсация холостого создания — внутри recordIssue.
-		recordIssue(p, p.lastErr)
+		if first[p.key] == nil {
+			first[p.key] = p
+		}
 	}
-}
+	done := make(map[*pendingRecord]bool)
+	for _, p := range queue {
+		if first[p.key] != p {
+			continue
+		}
+		if len(p.targets(first)) == 0 {
+			reject(p, p.lastErr)
+			done[p] = true
+		}
+	}
+	if len(done) > 0 {
+		return done
+	}
 
-// breakAnalogDeadlock разрывает взаимную блокировку ссылок-аналогов:
-// холостое применение (без секции аналогов) первой подходящей записи —
-// новая, все цели её ссылок создаются этим же прогоном. Полное состояние
-// применит следующий проход; при неудаче вызывающая сторона удаляет
-// холостую запись (компенсация). upsert — применение записи текущего
-// режима (реальный прогон/dry-run), hollowClaim — регистрация холостого
-// создания в симуляции применённой части dry-run. Возвращает очередь
-// (возможно, без безнадёжной записи) и признак продвижения.
-func (m *Importer) breakAnalogDeadlock(ctx context.Context, queue []*pendingRecord,
-	filePending service.PendingDesignations, upsert func(service.DeviceInput) (service.Outcome, error),
-	hollowClaim func(*pendingRecord), recordIssue func(*pendingRecord, error)) ([]*pendingRecord, bool) {
-	for i, p := range queue {
-		if p.created || p.rec.Input.Analogs == nil {
+	// Для записи, ссылающейся на цикл, достаточно дождаться его
+	// фиксации. Включать её в группу нельзя, иначе ошибочная строка
+	// может занять обозначение или синоним корректной карточки.
+	candidates := make(map[recordKey]*pendingRecord)
+	var start *pendingRecord
+	for _, p := range queue {
+		if p.key.kind != queue[0].key.kind || first[p.key] != p {
 			continue
 		}
-		if !allAnalogTargetsPending(p.rec, filePending) {
+		if preview != nil && preview.Created(p.key.kind, p.key.name) {
 			continue
 		}
-		exists, err := m.deviceExists(ctx, p.rec)
+		_, found, err := m.app.Services().Devices.Get(ctx, p.key.kind, p.key.name)
 		if err != nil {
-			// Ошибка проверки существования — проблема прогона этой
-			// записи, а не молчаливый пропуск: иначе запись будет
-			// отвергнута позже с устаревшей ошибкой аналога.
-			recordIssue(p, err)
-			rest := append(append([]*pendingRecord{}, queue[:i]...), queue[i+1:]...)
-			return rest, true
+			reject(p, err)
+			done[p] = true
+			return done
 		}
-		if exists {
-			continue
-		}
-		stripped := p.rec.Input
-		stripped.Analogs = nil
-		if _, err := upsert(stripped); err != nil {
-			if isAnalogNotFound(err) {
-				continue
+		if !found {
+			candidates[p.key] = p
+			if start == nil {
+				start = p
 			}
-			recordIssue(p, err)
-			rest := append(append([]*pendingRecord{}, queue[:i]...), queue[i+1:]...)
-			return rest, true
-		}
-		p.created = true
-		hollowClaim(p)
-		return queue, true
-	}
-	return queue, false
-}
-
-// allAnalogTargetsPending сообщает, разрешатся ли все ссылки записи этим
-// же прогоном (цели присутствуют в файле).
-func allAnalogTargetsPending(rec Record, pending service.PendingDesignations) bool {
-	for _, a := range *rec.Input.Analogs {
-		canonical, err := domain.Canonicalize(a.Designation)
-		if err != nil || pending.Records == nil || !pending.Records(rec.Kind, canonical) {
-			return false
 		}
 	}
-	return true
+	if start == nil {
+		// Другой писатель мог создать цели после начала прохода.
+		reject(queue[0], queue[0].lastErr)
+		done[queue[0]] = true
+		return done
+	}
+	group := analogGroup(start, candidates)
+	var batch []*pendingRecord
+	var inputs []service.DeviceInput
+	for _, p := range queue {
+		if group[p] {
+			batch = append(batch, p)
+			inputs = append(inputs, p.rec.Input)
+		}
+	}
+	if i, err := m.app.CreateAnalogCycle(ctx, inputs, snap, preview); err != nil {
+		reject(batch[i], err)
+		done[batch[i]] = true
+		return done
+	}
+	for _, p := range batch {
+		success(service.OutcomeAdded)
+		done[p] = true
+	}
+	return done
 }
 
-// deviceExists сообщает, существует ли запись в базе.
-func (m *Importer) deviceExists(ctx context.Context, rec Record) (bool, error) {
-	p, err := m.app.Services().Designations.ParseForSystem(ctx, rec.Input.Name, rec.Input.System, rec.Input.Kind)
-	if err != nil {
-		return false, err
+func (p *pendingRecord) targets(first map[recordKey]*pendingRecord) []*pendingRecord {
+	in := p.rec.Input
+	links := in.AnalogsAdd
+	if in.Analogs != nil {
+		links = *in.Analogs
 	}
-	_, found, err := m.app.Services().Devices.Get(ctx, p.Kind, p.Designation)
-	return found, err
+	var out []*pendingRecord
+	for _, a := range links {
+		name, err := domain.Canonicalize(a.Designation)
+		if target := first[recordKey{p.key.kind, name}]; err == nil && target != nil {
+			out = append(out, target)
+		}
+	}
+	return out
+}
+
+// analogGroup выбирает первую компоненту сильной связности без исходящих
+// рёбер к другим новым записям (алгоритм Тарьяна). При первом замыкании
+// компоненты обход заканчивается, все посещённые вершины ещё в стеке.
+// Одиночная вершина без цикла означает ссылку на отсутствующую цель.
+func analogGroup(start *pendingRecord, candidates map[recordKey]*pendingRecord) map[*pendingRecord]bool {
+	var stack []*pendingRecord
+	order := make(map[*pendingRecord]int)
+	group := make(map[*pendingRecord]bool)
+	var visit func(*pendingRecord) int
+	visit = func(p *pendingRecord) int {
+		pos := len(stack)
+		order[p] = pos
+		stack = append(stack, p)
+		low := pos
+		for _, target := range p.targets(candidates) {
+			n, seen := order[target]
+			if !seen {
+				n = visit(target)
+				if len(group) > 0 {
+					return low
+				}
+			}
+			low = min(low, n)
+		}
+		if low == pos {
+			for _, member := range stack[pos:] {
+				group[member] = true
+			}
+		}
+		return low
+	}
+	visit(start)
+	return group
 }
 
 // isAnalogNotFound — ошибка разрешения аналога (цель не найдена):

@@ -442,3 +442,13 @@ func (t *Tx) InsertIfAbsent(ctx context.Context, query string, args map[string]a
 	}
 	return n > 0, nil
 }
+
+// LockSources сериализует изменения библиографии и ссылок по коду
+// источника. Пустой класс отделяет эти ключи от обозначений приборов.
+// Транзакция чтения работает с одним снимком и не занимает блокировок.
+func (tx *Tx) LockSources(ctx context.Context, codes []string) error {
+	if tx.readOnly || len(codes) == 0 {
+		return nil
+	}
+	return tx.dialect.LockDesignations(ctx, tx.tx, "", codes)
+}

@@ -28,6 +28,8 @@ type (
 	RenameSource        = service.RenameSource
 	SectionInput        = service.SectionInput
 	VariantInput        = service.VariantInput
+	VariantSelector     = service.VariantSelector
+	VariantUpdate       = service.VariantUpdate
 	AnalogInput         = service.AnalogInput
 	SynonymInput        = service.SynonymInput
 	SourceInput         = service.SourceInput
@@ -144,3 +146,9 @@ type (
 // получает пустая база при открытии): названия разрешаются методами
 // снимка (NameIn, NameOrCode); для потребителей, работающих без базы.
 func SeedSnapshot() (*Snapshot, error) { return service.SeedSnapshot() }
+
+// NewImportPreview создаёт общее состояние последовательных вызовов
+// Devices.DryRun. Карта содержит коды источников из того же файла.
+func NewImportPreview(sources map[string]bool) PendingDesignations {
+	return service.NewImportPreview(sources)
+}

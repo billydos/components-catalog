@@ -14,6 +14,7 @@ import (
 // вместе со строкой этого теста.
 func TestKnownCodes(t *testing.T) {
 	want := []domain.Code{
+		"add_conflict",
 		"already_exists",
 		"attribute_not_applicable",
 		"database_not_initialized",
@@ -43,6 +44,8 @@ func TestKnownCodes(t *testing.T) {
 		"unknown_parameter",
 		"unknown_source",
 		"validation_failed",
+		"variant_conflict",
+		"variant_not_found",
 	}
 	got := domain.KnownCodes()
 	if !slices.Equal(got, want) {

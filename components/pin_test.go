@@ -1,7 +1,7 @@
 // Пин-тест полноты фасада: внутренний сервисный слой — публичный API
 // библиотеки (план 01 §2.4), его экспортированная поверхность открывается
 // фасадом целиком, а сам фасад остаётся тонким — собственные объявления
-// только App/Config/Open/AsError/WithProgress/WithForce, всё прочее — алиасы
+// только App/Config/Open/AsError/WithProgress/WithForce/SeedSnapshot/NewImportPreview, всё прочее — алиасы
 // внутренних пакетов. Новая сущность в internal/service без алиаса —
 // видимый отказ: расширение публичной поверхности — осознанное решение,
 // а не случайность.
@@ -31,15 +31,16 @@ var serviceExceptions = map[string]bool{
 // App/Config/Open, тонкая обёртка AsError над domain.AsError и обёртка
 // WithProgress над importer.WithProgress (колбэк прогресса импорта;
 // тип ImportOption/Progress открыты алиасами, конструктор — имя
-// фасада).
+// фасада). SeedSnapshot и NewImportPreview передают вызов сервисному слою.
 var ownFacadeNames = map[string]bool{
-	"App":          true,
-	"Config":       true,
-	"Open":         true,
-	"AsError":      true,
-	"WithProgress": true,
-	"WithForce":    true,
-	"SeedSnapshot": true,
+	"App":              true,
+	"Config":           true,
+	"Open":             true,
+	"AsError":          true,
+	"WithProgress":     true,
+	"WithForce":        true,
+	"SeedSnapshot":     true,
+	"NewImportPreview": true,
 }
 
 // internalPrefixes — пакеты, на которые фасаду разрешено ссылаться в

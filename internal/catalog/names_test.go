@@ -16,6 +16,59 @@ func paramNames(code string, lv catalog.Localized) map[catalog.NameKey]catalog.L
 	return map[catalog.NameKey]catalog.Localized{nameKey(catalog.NameParameters, code, "", catalog.NameField): lv}
 }
 
+func TestEditNameTrim(t *testing.T) {
+	base := seedSnapshot(t)
+	names := catalog.Localized{"ru": " Ряд "}
+	in := catalog.Input{Edits: []catalog.DefinitionEdit{{
+		Entity: catalog.NameParameters, Code: "nominalRow",
+		Names: []catalog.NameEdit{{Field: catalog.NameField, Value: "E3", Add: names}},
+	}}}
+	out, probs := catalog.ApplyCatalog(base, in)
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	key := catalog.EnumValueName(catalog.NameParameters, "nominalRow", "E3")
+	if got := out.NamesOf(key)["ru"]; got != "Ряд" || names["ru"] != " Ряд " {
+		t.Fatalf("входное название %q, сохранённое %q", names["ru"], got)
+	}
+	if again, probs := catalog.ApplyCatalog(out, in); len(probs) != 0 || !catalog.RowsEqual(out, again) {
+		t.Fatalf("повторная правка: %v", probs)
+	}
+}
+
+func TestEditLegacyName(t *testing.T) {
+	// До миграции 19 в базе могло быть только русское название.
+	base, probs := catalog.ApplyCatalog(seedSnapshot(t), catalog.Input{
+		Units: []catalog.UnitDef{{Code: "legacy"}},
+		Names: map[catalog.NameKey]catalog.Localized{
+			catalog.DefinitionName(catalog.NameUnits, "legacy", catalog.NameField): {"ru": "Единица"},
+		},
+	})
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	for _, step := range []struct {
+		edit catalog.NameEdit
+		ok   bool
+	}{
+		{edit: catalog.NameEdit{Field: catalog.NameField}, ok: true},
+		{edit: catalog.NameEdit{Field: catalog.NameField, Add: catalog.Localized{"ru": "Единица"}}, ok: true},
+		{edit: catalog.NameEdit{Field: catalog.NameField, Remove: []string{"en"}}, ok: true},
+		{edit: catalog.NameEdit{Field: catalog.NameField, Remove: []string{"ru"}}, ok: false},
+		{edit: catalog.NameEdit{Field: catalog.NameField, Add: catalog.Localized{"en": "Unit"}}, ok: true},
+	} {
+		in, probs := catalog.ResolveEdits(base, catalog.Input{Edits: []catalog.DefinitionEdit{{
+			Entity: catalog.NameUnits, Code: "legacy", Names: []catalog.NameEdit{step.edit},
+		}}})
+		if len(probs) != 0 {
+			t.Fatal(probs)
+		}
+		if probs := catalog.CheckImportNames(base, in); (len(probs) == 0) != step.ok {
+			t.Errorf("правка %+v: %v", step.edit, probs)
+		}
+	}
+}
+
 // Хранимые названия (D14): строка входа с названиями вводит код вместе
 // с ними; повторное применение ничего не меняет; отсутствие ключа у
 // существующего кода сохраняет названия; группа заменяется по языкам

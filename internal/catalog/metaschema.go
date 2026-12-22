@@ -22,6 +22,10 @@ import (
 // группами входа.
 func ApplyCatalog(base *Snapshot, in Input) (*Snapshot, []Problem) {
 	out := base.Clone()
+	in, issues := ResolveEdits(base, in)
+	if len(issues) > 0 {
+		return out, issues
+	}
 	probs := validateInputSelf(in)
 	probs = append(probs, validateNames(in)...)
 	if len(probs) > 0 {
@@ -30,7 +34,7 @@ func ApplyCatalog(base *Snapshot, in Input) (*Snapshot, []Problem) {
 	in = FillDefaults(base, in)
 	applyInput(out, in)
 	applyNames(out, in)
-	probs = validateMetaschema(out)
+	probs = validateMetaschema(base, out)
 	if len(probs) == 0 {
 		// Сначала сообщаем об ошибках самой строки, затем проверяем смену типа.
 		probs = validateTypeChanges(base, in)
@@ -378,7 +382,7 @@ func applyInput(out *Snapshot, in Input) {
 // неотрицателен, правило подходит уровню привязки, коды условий и имена
 // секций групп не совпадают с зарезервированными ключами формата
 // наполнения.
-func validateMetaschema(out *Snapshot) []Problem {
+func validateMetaschema(base, out *Snapshot) []Problem {
 	var probs []Problem
 	// Владельцы имён секций групп (контроль дублей одним проходом).
 	sectionOwners := make(map[string]string, len(out.Groups))
@@ -445,7 +449,7 @@ func validateMetaschema(out *Snapshot) []Problem {
 		if r.SectionName == "" {
 			probs = append(probs, metaProblem(domain.MsgMetaGroupNoSection, r.Code))
 		}
-		if reservedSectionName(out.Kinds, r.SectionName) {
+		if reservedSectionName(out.Kinds, r.SectionName) || out.newEditCollision(base, *r) {
 			probs = append(probs, metaProblem(domain.MsgMetaGroupSectionReserved, r.Code, r.SectionName))
 		}
 		if r.SortOrder < 0 {

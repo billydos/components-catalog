@@ -76,7 +76,7 @@ func (svc *DeviceService) RenameWithSnapshot(ctx context.Context, src RenameSour
 	if p.Designation == old {
 		return nil, nil, domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcRenameUnchanged)
 	}
-	if err := checkRenameTarget(ctx, tx, p, src.ID, in.Synonyms); err != nil {
+	if err := checkRenameTarget(ctx, tx, p, src.ID, in.Synonyms != nil || in.SynonymsRemove != nil); err != nil {
 		return nil, nil, err
 	}
 	rev, err := tx.CatalogRevision(ctx)
@@ -104,15 +104,9 @@ func (svc *DeviceService) RenameWithSnapshot(ctx context.Context, src RenameSour
 		return nil, nil, domain.NewErrorf(domain.CodeRecordConflict, domain.MsgSvcRecordConflict)
 	}
 	merger := &stateMerger{snap: snap}
-	_, _, merged, analogs, refs, err := svc.readMerged(ctx, tx, merger, p, &in, explicit, PendingDesignations{})
+	_, _, merged, analogs, refs, err := svc.readMerged(ctx, tx, merger, p, &in, explicit, PendingDesignations{}, dev.System)
 	if err != nil {
 		return nil, nil, err
-	}
-	if in.Fields == nil {
-		merged.fields, err = carryFields(merged.fields, dev.System, p, snap)
-		if err != nil {
-			return nil, nil, err
-		}
 	}
 	if err := merger.validateDevice(p, merged); err != nil {
 		return nil, nil, err
@@ -141,7 +135,7 @@ func (svc *DeviceService) RenameWithSnapshot(ctx context.Context, src RenameSour
 
 // checkRenameTarget допускает перенос на собственный синоним только
 // с явной заменой секции. Проверка нового списка отвергнет ссылку на себя.
-func checkRenameTarget(ctx context.Context, tx *storage.Tx, p domain.ParsedDesignation, id int64, synonyms *[]SynonymInput) error {
+func checkRenameTarget(ctx context.Context, tx *storage.Tx, p domain.ParsedDesignation, id int64, replacesSynonyms bool) error {
 	target, err := tx.FindDevice(ctx, p.Kind, p.Designation)
 	if err != nil {
 		return err
@@ -153,7 +147,7 @@ func checkRenameTarget(ctx context.Context, tx *storage.Tx, p domain.ParsedDesig
 	if err != nil {
 		return err
 	}
-	if owner != nil && (owner.DeviceID != id || synonyms == nil) {
+	if owner != nil && (owner.DeviceID != id || !replacesSynonyms) {
 		return domain.NewErrorf(domain.CodeAlreadyExists, domain.MsgSvcSynonymOwnerConflict, p.Designation, owner.Designation)
 	}
 	return nil

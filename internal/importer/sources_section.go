@@ -15,7 +15,7 @@ import (
 // проверяет сервисный слой — единая точка валидации.
 
 // sourceDefKeys — поля определения источника (для сообщений).
-const sourceDefKeys = "code, title, type, authors, editors, year, publisher, edition, isbn, urls"
+const sourceDefKeys = "code, title, type, authors, editors, year, publisher, edition, isbn, urls, authors_add, authors_remove, editors_add, editors_remove, urls_add, urls_remove"
 
 // ReadSourcesSection читает корневую секцию sources — массив
 // определений источников. Значение null/отсутствие — пустой вход;
@@ -82,7 +82,12 @@ func readSourceDef(r *reader, no int, v value) (service.SourceInput, bool) {
 				// ISBN хранится и сравнивается нормализованным.
 				def.ISBN = canonicalISBN(s)
 			}
-		case "authors", "editors", "urls":
+		case "authors", "editors", "urls", "authors_add", "authors_remove", "editors_add", "editors_remove", "urls_add", "urls_remove":
+			// Даже операция со значением null не превращает изменение
+			// существующей строки в полную замену библиографии.
+			if editKey(m.name) {
+				def.Partial = true
+			}
 			if m.value.kind == kindNull {
 				continue
 			}
@@ -99,6 +104,18 @@ func readSourceDef(r *reader, no int, v value) (service.SourceInput, bool) {
 				list = append(list, strings.TrimSpace(item.str))
 			}
 			switch m.name {
+			case "authors_add":
+				def.AuthorsAdd = list
+			case "authors_remove":
+				def.AuthorsRemove = list
+			case "editors_add":
+				def.EditorsAdd = list
+			case "editors_remove":
+				def.EditorsRemove = list
+			case "urls_add":
+				def.URLsAdd = list
+			case "urls_remove":
+				def.URLsRemove = list
 			case "authors":
 				def.Authors = list
 			case "editors":
@@ -128,6 +145,17 @@ func readSourceDef(r *reader, no int, v value) (service.SourceInput, bool) {
 	if def.Code == "" {
 		r.rootFail(domain.MsgImportSourcesFieldRequired, where, "code")
 		return service.SourceInput{}, false
+	}
+	if def.HasEdits() {
+		if title, ok := v.has("title"); ok && title.kind != kindNull && def.Title == "" {
+			r.rootFail(domain.MsgImportSourcesFieldRequired, where, "title")
+			return service.SourceInput{}, false
+		}
+		if typ, ok := v.has("type"); ok && typ.kind != kindNull && def.Type == "" {
+			r.rootFail(domain.MsgImportSourcesFieldRequired, where, "type")
+			return service.SourceInput{}, false
+		}
+		return def, true
 	}
 	if def.Title == "" {
 		r.rootFail(domain.MsgImportSourcesFieldRequired, where, "title")

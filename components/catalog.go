@@ -9,8 +9,10 @@ import (
 // файлы наполнения через Importer.ImportCatalogFile).
 
 type (
-	Snapshot     = catalog.Snapshot
-	CatalogInput = catalog.Input
+	Snapshot       = catalog.Snapshot
+	CatalogInput   = catalog.Input
+	DefinitionEdit = catalog.DefinitionEdit
+	NameEdit       = catalog.NameEdit
 )
 
 // Значения записей: атрибуты и параметры с условиями измерения

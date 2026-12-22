@@ -192,6 +192,8 @@ func importFileErr(t *testing.T, app *service.App, path string, dryRun bool) (Re
 }
 
 func runImporterSuite(t *testing.T, factory configFactory) {
+	t.Run("AnalogEdits", func(t *testing.T) { testAnalogEdits(t, factory) })
+	t.Run("Edits", func(t *testing.T) { testEdits(t, factory) })
 	t.Run("CatalogForce", func(t *testing.T) {
 		testCatalogForce(t, factory)
 	})
@@ -404,9 +406,7 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 	})
 
 	t.Run("MutualAnalogReferences", func(t *testing.T) {
-		// Взаимные ссылки (A → B и B → A в одном файле, 03 §8: импорт
-		// воспроизводит состояние независимо от порядка записей):
-		// цикл разрывается холостым созданием без секции аналогов.
+		// Взаимные ссылки новых записей применяются одной транзакцией.
 		app := openApp(t, factory)
 		file := filepath.Join(t.TempDir(), "mutual.jsonc")
 		write(t, file, `{
@@ -444,8 +444,7 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		if rep.HasIssues() || rep.Skipped != 2 {
 			t.Fatalf("повторный: %+v; проблемы: %v", rep, issueMessages(rep.Issues))
 		}
-		// Dry-run прогнозирует тот же итог (холостое создание в
-		// симуляции применённого).
+		// Dry-run прогнозирует тот же итог.
 		app2 := openApp(t, factory)
 		rep = importFile(t, app2, file, true)
 		if rep.HasIssues() || rep.Added != 2 {
@@ -497,17 +496,13 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		}
 	})
 
-	// Отказ холостой записи посреди прогона: реальный прогон компенсирует
-	// её удалением, dry-run отзывает заявку в симуляции применённого —
-	// прогноз сходится с применением и по исходам, и по текстам проблем
-	// (ссылка на скомпенсированную цель не разрешается, синоним
-	// скомпенсированной записи освобождается).
-	t.Run("DryRunMatchesCompensatedHollowRecords", func(t *testing.T) {
+	// Отвергнутая запись не оставляет ни ссылок, ни заявок на синонимы.
+	t.Run("DryRunMatchesRejectedCycle", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			file string
 		}{
-			{"аналог на отвергнутую холостую", `{
+			{"аналог на отвергнутую запись", `{
 				"transistors": [
 					{ "name": "H1", "system": "other", "analogs": ["T1", "H1"] },
 					{ "name": "K1", "system": "other", "analogs": ["H1", "U1"] },
@@ -516,7 +511,7 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 					{ "name": "W1", "system": "other", "analogs": ["U1"] }
 				]
 			}`},
-			{"синоним отвергнутой холостой", `{
+			{"синоним отвергнутой записи", `{
 				"transistors": [
 					{ "name": "H1", "system": "other", "analogs": ["T1", "H1"], "synonyms": ["S1"] },
 					{ "name": "T1", "system": "other", "analogs": ["W1"] },
@@ -540,9 +535,7 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 	})
 
 	// Поток изменений (change feed): применённые записи оставляют события,
-	// повторный импорт (Skipped) — ничего; отвергнутая запись с холостым
-	// созданием компенсируется удалением — фид видит и создание,
-	// и компенсационное deleted.
+	// повторный импорт и отклонённые записи событий не оставляют.
 	t.Run("ChangeFeedEvents", func(t *testing.T) {
 		app := openApp(t, factory)
 		file := filepath.Join(t.TempDir(), "feed.jsonc")
@@ -594,10 +587,7 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		}
 	})
 
-	t.Run("ChangeFeedCompensatingDelete", func(t *testing.T) {
-		// Аналог указывает на запись, которая сама отвергается: холостое
-		// создание разрывает ожидание аналога, затем отвергнутая запись
-		// компенсируется удалением — фид: created, deleted (компенсация).
+	t.Run("ChangeFeedRejectedAnalog", func(t *testing.T) {
 		app := openApp(t, factory)
 		file := filepath.Join(t.TempDir(), "compensate.jsonc")
 		write(t, file, `{
@@ -614,25 +604,8 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		if err != nil {
 			t.Fatalf("changes: %v", err)
 		}
-		if len(page.Events) != 2 {
-			t.Fatalf("событий: %d, ожидалось 2 (created + компенсационный deleted): %+v",
-				len(page.Events), page.Events)
-		}
-		first, last := page.Events[0], page.Events[1]
-		if first.Op != service.ChangeOpCreated || first.Designation != "МП39" ||
-			last.Op != service.ChangeOpDeleted || last.Designation != "МП39" ||
-			first.DeviceID != last.DeviceID {
-			t.Fatalf("события компенсации: %+v", page.Events)
-		}
-		// Компенсационное удаление — позже создания: ревизия не убывает.
-		if last.Revision <= first.Revision {
-			t.Fatalf("ревизии компенсации: %d → %d", first.Revision, last.Revision)
-		}
-		// Отвергнутая запись событий не оставила.
-		for _, e := range page.Events {
-			if e.Designation == "ГТ109Г" {
-				t.Fatalf("отвергнутая запись оставила событие: %+v", e)
-			}
+		if len(page.Events) != 0 {
+			t.Fatalf("отклонённые записи оставили события: %+v", page.Events)
 		}
 	})
 
@@ -1133,12 +1106,9 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 		}
 	})
 
-	t.Run("IdleCreationCompensatedOnLaterFailure", func(t *testing.T) {
+	t.Run("RejectInvalidAnalogCycle", func(t *testing.T) {
 		app := openApp(t, factory)
-		// Взаимные аналоги: цикл разрывается холостым созданием Д226;
-		// полное применение после создания проваливается не-аналоговой
-		// ошибкой (дубликат цели в списке аналогов) — холостая запись
-		// компенсируется удалением, в отчёте проблема.
+		// Ошибка в первой записи оставляет вторую без цели.
 		file := filepath.Join(t.TempDir(), "deadlock.jsonc")
 		write(t, file, `{
 			"diodes": [
@@ -1147,7 +1117,7 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 			]
 		}`)
 		rep := importFile(t, app, file, false)
-		if rep.Added != 1 || rep.Rejected != 1 || len(rep.Issues) != 1 {
+		if rep.Added != 0 || rep.Rejected != 2 || len(rep.Issues) != 2 {
 			t.Fatalf("итог: %+v; проблемы: %v", rep, issueMessages(rep.Issues))
 		}
 		want := "record «Д226»: analog «1N4007» is set more than once"
@@ -1155,10 +1125,10 @@ func runImporterSuite(t *testing.T, factory configFactory) {
 			t.Fatalf("текст: %q, ожидался %q", rep.Issues[0].String(), want)
 		}
 		if _, found, err := app.Services().Devices.Get(context.Background(), domain.KindDiode, "Д226"); err != nil || found {
-			t.Fatalf("холостое создание не компенсировано: found=%v err=%v", found, err)
+			t.Fatalf("создана запись с дубликатом аналога: found=%v err=%v", found, err)
 		}
-		if _, found, err := app.Services().Devices.Get(context.Background(), domain.KindDiode, "1N4007"); err != nil || !found {
-			t.Fatalf("валидная запись не применена: found=%v err=%v", found, err)
+		if _, found, err := app.Services().Devices.Get(context.Background(), domain.KindDiode, "1N4007"); err != nil || found {
+			t.Fatalf("создана запись без цели: found=%v err=%v", found, err)
 		}
 	})
 

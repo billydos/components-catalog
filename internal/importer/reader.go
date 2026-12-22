@@ -212,6 +212,14 @@ func (r *reader) record(kind domain.Kind, v value, line, no int) (service.Device
 		return service.DeviceInput{}, false
 	}
 
+	plain, ok := r.recordEdits(rec, v)
+	if !ok {
+		return service.DeviceInput{}, false
+	}
+	return r.recordSections(rec, plain)
+}
+
+func (r *reader) recordSections(rec *Record, v value) (service.DeviceInput, bool) {
 	// Допустимые ключи: служебные ключи записи (общий реестр с инвариантами
 	// метасхемы — internal/catalog/fillformat.go) и секции групп каталога
 	// (имена секций — из каталога, 05-work-plan.md задача 4.6).
@@ -219,7 +227,12 @@ func (r *reader) record(kind domain.Kind, v value, line, no int) (service.Device
 		if catalog.RecordKeyReserved(m.name) {
 			continue
 		}
-		if _, ok := r.snap.GroupBySection(m.name); ok {
+		if group, ok := r.snap.GroupBySection(m.name); ok {
+			// В прежних базах имя операции могло обозначать полную замену группы.
+			if r.snap.EditSectionName(m.name) {
+				r.recFail(rec, domain.MsgMetaGroupSectionReserved, group.Code, m.name)
+				return service.DeviceInput{}, false
+			}
 			continue
 		}
 		r.recFail(rec, domain.MsgImportRecordUnknownField, m.name, sectionKeys(r.snap))
@@ -568,6 +581,15 @@ func (r *reader) valueObject(rec *Record, where any, v value) (catalog.Parameter
 			pv.Parameter = strings.TrimSpace(m.value.str)
 			continue
 		}
+		if m.name == "text" {
+			if m.value.kind != kindString {
+				r.recFail(rec, domain.MsgImportValueTextString, where)
+				return catalog.ParameterValue{}, false
+			}
+			s := strings.TrimSpace(m.value.str)
+			pv.Text = &s
+			continue
+		}
 		if catalog.ValueKeyReserved(m.name) {
 			f, ok, reported := r.numberKey(rec, where, m)
 			if ok {
@@ -582,15 +604,6 @@ func (r *reader) valueObject(rec *Record, where any, v value) (catalog.Parameter
 				continue
 			}
 			if reported {
-				return catalog.ParameterValue{}, false
-			}
-			if m.name == "text" {
-				if m.value.kind == kindString {
-					s := strings.TrimSpace(m.value.str)
-					pv.Text = &s
-					continue
-				}
-				r.recFail(rec, domain.MsgImportValueTextString, where)
 				return catalog.ParameterValue{}, false
 			}
 			r.recFail(rec, domain.MsgImportValueKeyNumber, where, m.name)
@@ -658,8 +671,13 @@ func (r *reader) variant(rec *Record, index int, v value) (service.VariantInput,
 		if m.name == "attributes" {
 			continue // разбирается вторым проходом (нужна позиция «где»)
 		}
-		if _, ok := r.snap.GroupBySection(m.name); !ok {
+		group, ok := r.snap.GroupBySection(m.name)
+		if !ok {
 			r.recFail(rec, domain.MsgImportVariantUnknownField, where, m.name, sectionKeys(r.snap))
+			return service.VariantInput{}, false
+		}
+		if r.snap.EditSectionName(m.name) {
+			r.recFail(rec, domain.MsgMetaGroupSectionReserved, group.Code, m.name)
 			return service.VariantInput{}, false
 		}
 	}

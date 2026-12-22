@@ -35,6 +35,22 @@ type VariantInput struct {
 	Attributes []catalog.AttributeValue
 }
 
+// VariantSelector выбирает исполнение по метке. Expect проверяет
+// значения параметров перед удалением.
+type VariantSelector struct {
+	Label  string
+	Expect []catalog.ParameterValue
+}
+
+// VariantUpdate меняет только перечисленные секции исполнения.
+type VariantUpdate struct {
+	Label                                 string
+	Attributes                            []catalog.AttributeValue
+	AttributesAdd                         []catalog.AttributeValue
+	AttributesRemove                      []string
+	Sections, SectionsAdd, SectionsRemove []SectionInput
+}
+
 // AnalogInput — исходящая ссылка-аналог (D8): обозначение того же класса,
 // опционально с заметкой характера замены в этом направлении.
 type AnalogInput struct {
@@ -54,22 +70,28 @@ type SynonymInput struct {
 }
 
 // SourceInput — определение источника данных записи (корневая секция
-// sources, план 03 §13): code/title/type обязательны, остальное —
+// sources, план 03 §13): для полной строки нужны code/title/type, остальное —
 // опционально; Authors/Editors/URLs — упорядоченные списки без повторов
 // (URLs — оригинал, зеркала, архивные копии; порядок значим, первый
 // элемент предпочитаемый). Библиографические тексты — не локализуемые
 // данные записи (как manufacturers/notes), не каталожные строки (D9).
 type SourceInput struct {
-	Code      string
-	Title     string
-	Type      string
-	Authors   []string
-	Editors   []string
-	Year      *int
-	Publisher string
-	Edition   string
-	ISBN      string
-	URLs      []string
+	Code                      string
+	Title                     string
+	Type                      string
+	Authors                   []string
+	Editors                   []string
+	Year                      *int
+	Publisher                 string
+	Edition                   string
+	ISBN                      string
+	URLs                      []string
+	AuthorsAdd, AuthorsRemove []string
+	EditorsAdd, EditorsRemove []string
+	URLsAdd, URLsRemove       []string
+	// Partial сохраняет пропущенные поля даже при пустом наборе операций.
+	// Ненулевой срез Add или Remove включает этот режим автоматически.
+	Partial bool
 }
 
 // SourceRefInput — ссылка записи на источник: код реестра и заметка
@@ -99,7 +121,10 @@ type SourcesPage struct {
 	Offset int
 }
 
-// DeviceInput задаёт данные для Upsert и Rename. Семантика секций
+// DeviceInput задаёт данные для Upsert и Rename. Поля с суффиксами
+// Add и Remove изменяют отдельные элементы. VariantsUpdate меняет
+// исполнение по метке. Операции исключают замену той же секции.
+// Семантика секций
 // (docs/plan/01-architecture.md §2.4): отсутствует (nil) — не менять; задана —
 // заменить целиком; пустой непустой-nil срез/[] — очистить; ошибка в любом
 // значении секции — запись не применяется вовсе. System/Kind необязательны
@@ -123,6 +148,22 @@ type DeviceInput struct {
 	// семантика секции общая (отсутствует — не менять, задана — заменить
 	// ссылки целиком, [] — очистить, ошибка — запись не применяется).
 	Sources *[]SourceRefInput
+
+	FieldsAdd                             []domain.Field
+	FieldsRemove                          []string
+	AttributesAdd                         []catalog.AttributeValue
+	AttributesRemove                      []string
+	SectionsAdd, SectionsRemove           []SectionInput
+	ManufacturersAdd, ManufacturersRemove []string
+	AnalogsAdd                            []AnalogInput
+	AnalogsRemove                         []string
+	SynonymsAdd                           []SynonymInput
+	SynonymsRemove                        []string
+	SourcesAdd                            []SourceRefInput
+	SourcesRemove                         []string
+	VariantsAdd                           []VariantInput
+	VariantsRemove                        []VariantSelector
+	VariantsUpdate                        []VariantUpdate
 }
 
 // FindResult — результат find: точное совпадение (MatchedBySynonym —

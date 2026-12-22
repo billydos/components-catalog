@@ -46,6 +46,7 @@ type stateVariant struct {
 
 // stateAnalog — исходящая ссылка-аналог в состоянии.
 type stateAnalog struct {
+	TargetID    int64
 	Designation string
 	Note        string
 }
@@ -126,7 +127,7 @@ func (s *stateMerger) loadState(ctx context.Context, tx *storage.Tx, deviceID in
 	st.fields = explicitFieldsOf(storedFields, p.Fields)
 	st.analogs = make([]stateAnalog, 0, len(analogs))
 	for _, a := range analogs {
-		st.analogs = append(st.analogs, stateAnalog{Designation: a.Designation, Note: a.Note})
+		st.analogs = append(st.analogs, stateAnalog{TargetID: a.TargetID, Designation: a.Designation, Note: a.Note})
 	}
 	// Канонический порядок синонимов — по обозначению (сравнение
 	// состояний не зависит от порядка чтения).

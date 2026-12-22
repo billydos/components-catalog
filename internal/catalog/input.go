@@ -4,13 +4,15 @@ import (
 	"github.com/billydos/components-catalog/internal/domain"
 )
 
-// Input — каталог для применения: секция catalog файла наполнения либо
+// Input содержит полные определения и точечные изменения Edits.
+// Каталог для применения: секция catalog файла наполнения либо
 // сиды (seed/). Применяется поверх существующего снимка upsert'ом по коду
 // (docs/plan/02-database.md §5.4) через ApplyCatalog; разделы опциональны —
 // заданные применяются, отсутствующие не трогают. Names — хранимые
 // названия строк разделов (D14): группа (NameKey) → тексты по языкам;
 // группы строк входа, отсутствующие в карте, сохраняются из снимка.
 type Input struct {
+	Edits       []DefinitionEdit
 	Kinds       []KindDef
 	Systems     []SystemDef
 	SystemKinds []SystemKindRef

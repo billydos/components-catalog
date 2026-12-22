@@ -17,8 +17,7 @@ const (
 	ChangeOpCreated ChangeOp = "created"
 	// ChangeOpUpdated обозначает обновление секций или переименование записи.
 	ChangeOpUpdated ChangeOp = "updated"
-	// ChangeOpDeleted — запись удалена (каскад), включая компенсационные
-	// удаления импортёра.
+	// ChangeOpDeleted — запись удалена (каскад).
 	ChangeOpDeleted ChangeOp = "deleted"
 )
 

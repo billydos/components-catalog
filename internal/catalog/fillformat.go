@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"strings"
+
 	"github.com/billydos/components-catalog/internal/domain"
 )
 
@@ -59,4 +61,30 @@ func reservedSectionName(kinds []KindDef, name string) bool {
 		}
 	}
 	return false
+}
+
+// EditSectionName сообщает, означает ли ключ операцию над секцией.
+// В старой базе такой ключ мог совпадать с именем секции другой группы.
+func (sn *Snapshot) EditSectionName(name string) bool {
+	if name == "variants_update" {
+		return true
+	}
+	for _, suffix := range []string{"_add", "_remove"} {
+		if base, ok := strings.CutSuffix(name, suffix); ok {
+			_, group := sn.GroupBySection(base)
+			return group || RecordKeyReserved(base) && base != "system" && base != "name"
+		}
+	}
+	return false
+}
+
+// newEditCollision запрещает вводить неоднозначные ключи. Прежняя
+// коллизия не должна мешать независимым правкам каталога или исправлению
+// нескольких таких имён по одному.
+func (sn *Snapshot) newEditCollision(base *Snapshot, group GroupDef) bool {
+	if !sn.EditSectionName(group.SectionName) {
+		return false
+	}
+	old, ok := base.Group(group.Code)
+	return !ok || old.SectionName != group.SectionName || !base.EditSectionName(group.SectionName)
 }

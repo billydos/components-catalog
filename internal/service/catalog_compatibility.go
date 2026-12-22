@@ -21,7 +21,7 @@ func (app *App) PreviewCatalog(ctx context.Context, in catalog.Input, opts Catal
 	}
 	defer view.Close()
 	cur := view.Snapshot
-	out, problems := prepareCatalog(cur, in, catalogImportFill)
+	out, _, problems := prepareCatalog(cur, in, catalogImportFill)
 	if len(problems) == 0 {
 		problems, warnings, err = checkStoredValues(ctx, view.tx, cur, out, opts)
 		if err != nil {

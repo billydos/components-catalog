@@ -13,6 +13,10 @@ type Code string
 // изменение кода — несовместимое изменение. Исходный перечень —
 // docs/plan/01-architecture.md §2.1, расширяется по мере этапов плана.
 const (
+	CodeAddConflict     Code = "add_conflict"
+	CodeVariantConflict Code = "variant_conflict"
+	CodeVariantNotFound Code = "variant_not_found"
+
 	CodeAlreadyExists            Code = "already_exists"
 	CodeAttributeNotApplicable   Code = "attribute_not_applicable"
 	CodeDatabaseNotInitialized   Code = "database_not_initialized"
@@ -45,6 +49,10 @@ const (
 )
 
 var codeRegistry = map[Code]struct{}{
+	CodeAddConflict:     {},
+	CodeVariantConflict: {},
+	CodeVariantNotFound: {},
+
 	CodeAlreadyExists:            {},
 	CodeAttributeNotApplicable:   {},
 	CodeDatabaseNotInitialized:   {},

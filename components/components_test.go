@@ -431,3 +431,66 @@ func TestNonFiniteFixedValueWithForce(t *testing.T) {
 		t.Fatalf("обновление после отказа: %+v, %v", rep, err)
 	}
 }
+
+func TestEdits(t *testing.T) {
+	for name, factory := range map[string]facadeConfig{"SQLite": sqliteFileConfig, "Postgres": postgresConfig} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			app, err := components.Open(ctx, factory(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Close() //nolint:errcheck — тестовая база
+			devices := app.Services.Devices
+			watts := 0.25
+			add := components.DeviceInput{Name: "СП3-33", VariantsAdd: []components.VariantInput{
+				{Label: "A", Sections: []components.SectionInput{{Section: "ratings", Values: []components.ParameterValue{{Parameter: "Pnom", Exact: &watts}}}}},
+			}}
+			if _, err := devices.Upsert(ctx, add); err != nil {
+				t.Fatal(err)
+			}
+			// Одновременные изменения читают итог остальных транзакций.
+			errs := make(chan error, 4)
+			for i := range 4 {
+				go func() {
+					_, err := devices.Upsert(ctx, components.DeviceInput{Name: add.Name, ManufacturersAdd: []string{"M" + strconv.Itoa(i)}})
+					errs <- err
+				}()
+			}
+			for range 4 {
+				if err := <-errs; err != nil {
+					t.Error(err)
+				}
+			}
+			if out, err := devices.Upsert(ctx, add); err != nil || out != components.OutcomeSkipped {
+				t.Fatalf("повтор: %s, %v", out, err)
+			}
+			card, _, err := devices.Get(ctx, components.KindResistor, add.Name)
+			if err != nil || len(card.Manufacturers) != 4 || card.Version != 5 {
+				t.Fatalf("потеря изменений: %+v, %v", card, err)
+			}
+			mass := 0.3
+			change := components.DeviceInput{Name: add.Name, VariantsUpdate: []components.VariantUpdate{
+				{Label: "A", SectionsAdd: []components.SectionInput{{Section: "dimensions", Values: []components.ParameterValue{{Parameter: "massMax", Exact: &mass}}}}},
+			}}
+			if _, err := devices.Upsert(ctx, change); err != nil {
+				t.Fatal(err)
+			}
+			remove := components.DeviceInput{Name: add.Name, VariantsRemove: []components.VariantSelector{
+				{Label: "A", Expect: []components.ParameterValue{{Parameter: "massMax", Exact: &mass}}},
+			}}
+			if _, err := devices.Upsert(ctx, remove); err != nil {
+				t.Fatal(err)
+			}
+			edit := components.CatalogInput{Edits: []components.DefinitionEdit{{
+				Entity: components.NameParameters, Code: "hfe",
+				ConditionSetsAdd: []components.ConditionSet{{Items: []components.ConditionSetItem{{Condition: "freq", Mode: components.ModeRequired}}}},
+			}}}
+			for _, want := range []bool{true, false} {
+				if changed, err := app.Services.Catalog.Import(ctx, edit); err != nil || changed != want {
+					t.Fatalf("каталог: %v, %v", changed, err)
+				}
+			}
+		})
+	}
+}

@@ -39,20 +39,34 @@ type SourceService struct {
 // уникальность кодов в наборе. Ошибки — значения (CodeValidationFailed;
 // неизвестный словарю тип — CodeUnknownSource).
 func (s *SourceService) ValidateSourceDefs(defs []SourceInput, snap *catalog.Snapshot) error {
+	return s.Preview(context.Background(), defs, snap)
+}
+
+// sourceCodes проверяет ключи до обращения к базе. В частности, код с
+// нулевым байтом должен дать одну и ту же ошибку на обеих СУБД.
+func sourceCodes(defs []SourceInput) ([]string, error) {
+	codes := make([]string, len(defs))
 	seen := make(map[string]bool, len(defs))
-	for _, d := range defs {
+	for i, d := range defs {
 		if d.Code == "" {
-			return domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcSourceCodeMissing)
+			return nil, domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcSourceCodeMissing)
 		}
 		if !sourceCodeValid(d.Code) {
-			return domain.NewErrorf(domain.CodeValidationFailed,
+			return nil, domain.NewErrorf(domain.CodeValidationFailed,
 				domain.MsgSvcSourceCodeCharset, d.Code)
 		}
 		if seen[d.Code] {
-			return domain.NewErrorf(domain.CodeValidationFailed,
+			return nil, domain.NewErrorf(domain.CodeValidationFailed,
 				domain.MsgSvcSourceDuplicateCode, d.Code)
 		}
 		seen[d.Code] = true
+		codes[i] = d.Code
+	}
+	return codes, nil
+}
+
+func validateSourceFields(defs []SourceInput, snap *catalog.Snapshot) error {
+	for _, d := range defs {
 		if d.Title == "" {
 			return domain.NewErrorf(domain.CodeValidationFailed,
 				domain.MsgSvcSourceTitleMissing, d.Code)
@@ -127,13 +141,13 @@ func checkSourceList(code, field string, list []string) error {
 // Возвращает true, если хотя бы одна строка изменилась: изменение
 // инкрементирует data_revision — карточки записей показывают источники,
 // ETag /components обязан измениться; повторный импорт того же файла
-// ревизию не двигает (идемпотентность). Ошибки валидации — до открытия
-// транзакции.
+// ревизию не двигает (идемпотентность). Списки с операциями читаются после блокировки кодов.
 func (s *SourceService) Apply(ctx context.Context, defs []SourceInput, snap *catalog.Snapshot) (bool, error) {
 	if len(defs) == 0 {
 		return false, nil
 	}
-	if err := s.ValidateSourceDefs(defs, snap); err != nil {
+	codes, err := sourceCodes(defs)
+	if err != nil {
 		return false, err
 	}
 	tx, err := s.app.db.Begin(ctx)
@@ -141,6 +155,13 @@ func (s *SourceService) Apply(ctx context.Context, defs []SourceInput, snap *cat
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+	if err := tx.LockSources(ctx, codes); err != nil {
+		return false, err
+	}
+	defs, err = resolveSourceEdits(ctx, tx, defs, snap)
+	if err != nil {
+		return false, err
+	}
 	changed := false
 	for _, d := range defs {
 		cur, err := tx.LoadSourceByCode(ctx, d.Code)
@@ -288,6 +309,9 @@ func (s *SourceService) Delete(ctx context.Context, code string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck — откат нефиксированной транзакции
+	if err := tx.LockSources(ctx, []string{code}); err != nil {
+		return false, err
+	}
 	deleted, inUse, err := tx.DeleteSourceByCode(ctx, code)
 	if err != nil {
 		return false, err
@@ -342,16 +366,29 @@ func sourceEqual(cur, row storage.SourceRow) bool {
 		slices.Equal(cur.Editors, row.Editors) && slices.Equal(cur.URLs, row.URLs)
 }
 
+// lockDeviceSources собирает обе стороны замены до разрешения ссылок.
+// Писатели берут блокировки в одном порядке при смене источника записи
+// и при очистке источников, утративших последнюю ссылку.
+func lockDeviceSources(ctx context.Context, tx *storage.Tx, old []stateSource, refs []SourceRefInput) error {
+	codes := make([]string, 0, len(old)+len(refs))
+	for _, src := range old {
+		codes = append(codes, src.Code)
+	}
+	for _, ref := range refs {
+		codes = append(codes, ref.Code)
+	}
+	return tx.LockSources(ctx, codes)
+}
+
 // resolveDeviceSources разрешает ссылки записи на источники по реестру
 // (в транзакции чтения либо записи — единый снимок с прочими чтениями
 // конвейера): пустые кода и повторы — ошибки, неизвестный код —
 // unknown_source; возвращаются id строк реестра с заметками в
-// каноническом порядке по коду. pendingSource — коды, определённые
-// корневой секцией sources этого же файла: dry-run не применяет реестр,
-// ссылки на них валидны без строки в базе (применение корневой секции
-// предшествует записям).
+// каноническом порядке по коду. В контрольном прогоне учитываются
+// определения корневой секции sources и удаление сирот предыдущими
+// записями файла. Удаление действует и на определения из того же файла.
 func resolveDeviceSources(ctx context.Context, tx *storage.Tx, in []SourceRefInput,
-	pendingSource func(code string) bool) ([]storage.DeviceSourceRef, error) {
+	pending PendingDesignations) ([]storage.DeviceSourceRef, error) {
 	if len(in) == 0 {
 		return nil, nil
 	}
@@ -372,12 +409,16 @@ func resolveDeviceSources(ctx context.Context, tx *storage.Tx, in []SourceRefInp
 	slices.SortStableFunc(refs, func(x, y resolvedRef) int { return strings.Compare(x.code, y.code) })
 	out := make([]storage.DeviceSourceRef, 0, len(refs))
 	for _, r := range refs {
+		if pending.preview != nil && pending.preview.pruned[r.code] {
+			return nil, domain.NewErrorf(domain.CodeUnknownSource,
+				domain.MsgSvcDeviceSourceNotFound, r.code)
+		}
 		id, found, err := tx.FindSourceID(ctx, r.code)
 		if err != nil {
 			return nil, err
 		}
 		if !found {
-			if pendingSource != nil && pendingSource(r.code) {
+			if pending.Sources != nil && pending.Sources(r.code) {
 				continue
 			}
 			return nil, domain.NewErrorf(domain.CodeUnknownSource,

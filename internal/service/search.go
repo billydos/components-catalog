@@ -28,7 +28,8 @@ func (s *CatalogService) Snapshot(ctx context.Context) (*catalog.Snapshot, error
 	return snap.Clone(), nil
 }
 
-// Import применяет каталог upsert'ом по коду после валидации метасхемы
+// Import разворачивает Edits по текущей ревизии и применяет каталог
+// по коду после проверки метасхемы
 // (ApplyCatalog: вставка новой строки либо обновление полей; enum-значения,
 // наборы условий и применимость параметров/атрибутов к классам замещаются
 // целиком по строке; незаданные (нулевые) sort_order и пустые градации
@@ -84,12 +85,16 @@ const (
 // prepareCatalog проверяет исходный вход до добавления пустых групп
 // для удаления названий выбывших enum-значений. Ошибки метасхемы
 // предшествуют проверке обязательных названий.
-func prepareCatalog(cur *catalog.Snapshot, in catalog.Input, mode catalogImportMode) (*catalog.Snapshot, []catalog.Problem) {
+func prepareCatalog(cur *catalog.Snapshot, in catalog.Input, mode catalogImportMode) (*catalog.Snapshot, catalog.Input, []catalog.Problem) {
+	in, problems := catalog.ResolveEdits(cur, in)
+	if len(problems) > 0 {
+		return cur, in, problems
+	}
 	out, problems := catalog.ApplyCatalog(cur, in)
 	if len(problems) == 0 && mode == catalogImportFill {
 		problems = catalog.CheckImportNames(cur, in)
 	}
-	return out, problems
+	return out, in, problems
 }
 
 // importCatalog — общий путь импорта каталога (режимы — catalogImportMode).
@@ -102,7 +107,7 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 		if mode == catalogImportSeed && len(cur.Kinds) != 0 {
 			return false, nil
 		}
-		out, problems := prepareCatalog(cur, in, mode)
+		out, resolved, problems := prepareCatalog(cur, in, mode)
 		if len(problems) > 0 {
 			return false, problems[0].Err()
 		}
@@ -116,7 +121,7 @@ func (s *CatalogService) importCatalog(ctx context.Context, in catalog.Input, mo
 			}
 			continue
 		}
-		changed, err := s.writeCatalog(ctx, cur, out, catalog.FillDefaults(cur, in), opts)
+		changed, err := s.writeCatalog(ctx, cur, out, catalog.FillDefaults(cur, resolved), opts)
 		if err != nil {
 			return false, err
 		}

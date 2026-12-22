@@ -54,7 +54,7 @@ info:
     Поиск, статистика по классу и список источников используют один
     снимок базы для данных ответа, названий по локали и ревизий в ETag.
 
-    Секции тела записи (`attributes`, секции групп, `manufacturers`,
+    Секции без суффиксов (`fields`, `attributes`, секции групп, `manufacturers`,
     `variants`, `analogs`, `synonyms`, `sources`) изменяются по единым
     правилам:
 
@@ -64,6 +64,10 @@ info:
     - пустая секция (`[]` либо `{}`) очищает данные;
     - ошибка хотя бы в одном значении отменяет всю запись: частичного
       применения не существует.
+
+    Суффиксы `_add` и `_remove` позволяют менять отдельные элементы.
+    Операция `variants_update` изменяет указанные секции исполнения
+    по метке. Эти операции описаны в схеме `DeviceRecord`.
 
     Секция `sources` ссылается на коды глобального реестра источников.
     Реестр хранит библиографические определения, общие для всех
@@ -530,6 +534,7 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           description: |
+            Для `variants_update` метка не найдена (`variant_not_found`).
             Редкая гонка: запись удалена между применением и чтением
             карточки для ответа.
           headers:
@@ -597,9 +602,9 @@ paths:
         на запись сохраняются независимо от содержимого запроса.
 
         Прежнее обозначение становится синонимом, только если оно входит
-        в секцию `synonyms` запроса. Собственный синоним записи может стать
-        основным обозначением, если тот же запрос заменяет список синонимов
-        и исключает из него это обозначение.
+        в `synonyms` или `synonyms_add`. Собственный синоним записи может
+        стать основным обозначением, если запрос удаляет его через
+        `synonyms_remove` или заменяет список синонимов без него.
 
         Сервис в одной транзакции разбирает новое обозначение, применяет
         секции и обновляет данные для поиска и группировки по типу.
@@ -643,6 +648,7 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "404":
           description: |
+            Для `variants_update` метка не найдена (`variant_not_found`).
             Запись с указанным ID отсутствует (`not_found`).
           headers:
             Vary:
@@ -746,6 +752,7 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           description: |
+            Для `variants_update` метка не найдена (`variant_not_found`).
             Редкая гонка: запись удалена между применением и чтением
             карточки для ответа.
           headers:
@@ -754,6 +761,8 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+        "409":
+          $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/Unprocessable"
         "500":
@@ -844,16 +853,13 @@ paths:
       operationId: sources_apply
       summary: Применение определений источников
       description: |
-        Тело запроса — массив определений в форме корневой секции
-        `sources` файла импорта. Поля `code`/`title`/`type` обязательны.
-        Читатель формата тот же, поэтому дубликаты ключей и неизвестные
-        поля отвергаются.
-
-        Применение работает как upsert по коду: существующее
-        определение обновляется, лица и ссылки замещаются целиком.
-        Валидацию значений выполняет сервисный слой: charset кода,
-        словарь типов `source_types`, границы года 1900–2100, повторы
-        в списках.
+        Тело содержит массив определений корневой секции `sources`.
+        Для полной записи обязательны `code`, `title` и `type`.
+        Для изменения списков существующего источника достаточно кода
+        и операций `_add` или `_remove` над `authors`, `editors`, `urls`.
+        Пропущенные поля сохраняются и при значении `null` у операции.
+        Новые строки попадают в конец
+        списка. Сервис проверяет весь массив перед записью.
 
         Ответ `{applied}` отражает фактическое изменение реестра.
         Повторное применение без изменений даёт `false` и не двигает
@@ -867,7 +873,7 @@ paths:
             schema:
               type: array
               minItems: 0
-              items: {$ref: "#/components/schemas/SourceDef"}
+              items: {$ref: "#/components/schemas/SourceInput"}
       responses:
         "200":
           description: |
@@ -919,10 +925,9 @@ paths:
       description: |
         Источник, на который ссылаются записи (секция `sources`
         записи), не удаляется: запрос завершается ошибкой `409`
-        `source_in_use`. Ссылки — данные записей, каскада нет. Чтобы
-        удалить источник, снимите ссылки заменой секций записей;
-        замена секции и удаление записи чистят осиротевшие источники
-        автоматически.
+        `source_in_use`. Операция `sources_remove` снимает ссылки
+        и сохраняет определение источника. Полная замена секции
+        и удаление записи автоматически удаляют источники без ссылок.
 
         Удаление атомарно. Оно инкрементирует `data_revision` без
         событий потока — это изменение реестра, как у применения
@@ -1084,6 +1089,15 @@ paths:
         секцию `catalog`, в том числе в контрольном прогоне. Отчёт содержит
         число затронутых записей и примеры обозначений для каждой причины.
         Явная деактивация параметров и атрибутов разрешена.
+
+        В существующей строке `catalog` операции `_add` и `_remove` меняют
+        отдельные элементы `condition_sets`, `enum_values`, `kinds` и переводы
+        `name`, `symbol`, `description`, `enum_names`. Строку выбирает `code`.
+        У набора условий сравниваются коды условий, режимы и `fixed_value`.
+        При удалении перевода указывается массив языков. Для `enum_names_remove`
+        каждый ключ значения содержит свой массив языков. Проверки совместимости
+        действуют для итоговой строки. При значении `null` у операции
+        пропущенные поля сохраняются. Проблемы записей возвращаются в `issues`.
       parameters:
         - $ref: "#/components/parameters/AcceptLanguage"
         - {name: dry_run, in: query, schema: {type: boolean, enum: [true, false], default: false}, description: "Контрольный прогон без записи в БД. Значение должно быть строго `true` либо `false`."}
@@ -1165,7 +1179,7 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Conflict:
-      description: Конфликт (запись уже существует).
+      description: Запись уже существует или данные не совпадают (`add_conflict`, `variant_conflict`).
       headers:
         Vary:
           $ref: "#/components/headers/VaryLanguage"
@@ -1577,6 +1591,35 @@ components:
         total: {type: integer, description: Общее число записей под фильтрами.}
         limit: {type: integer}
         offset: {type: integer}
+    SourceInput:
+      type: object
+      required: [code]
+      additionalProperties: false
+      anyOf:
+        - required: [title, type]
+        - required: [urls_add]
+        - required: [urls_remove]
+        - required: [authors_add]
+        - required: [authors_remove]
+        - required: [editors_add]
+        - required: [editors_remove]
+      properties:
+        code: {type: string}
+        title: {type: string}
+        type: {type: string}
+        year: {type: integer, minimum: 1900, maximum: 2100}
+        publisher: {type: string}
+        edition: {type: string}
+        isbn: {type: string}
+        authors: {$ref: "#/components/schemas/StringList"}
+        editors: {$ref: "#/components/schemas/StringList"}
+        urls: {$ref: "#/components/schemas/StringList"}
+        urls_add: {$ref: "#/components/schemas/StringList"}
+        urls_remove: {$ref: "#/components/schemas/StringList"}
+        authors_add: {$ref: "#/components/schemas/StringList"}
+        authors_remove: {$ref: "#/components/schemas/StringList"}
+        editors_add: {$ref: "#/components/schemas/StringList"}
+        editors_remove: {$ref: "#/components/schemas/StringList"}
     SourceDef:
       type: object
       required: [code, title, type, type_name, authors, editors, urls]
@@ -1781,11 +1824,23 @@ components:
         {parameter, значение, условия}. Условия задаются соседними
         ключами по кодам.
 
-        Семантика секций общая:
-
-        - секция не задана или равна `null` — данные не меняются;
-        - заданная секция заменяется целиком;
-        - пустая секция (`[]` либо `{}`) очищает данные.
+        Пропуск ключа и `null` сохраняют секцию. Обычный ключ заменяет
+        секцию целиком. Пустая секция очищает данные. Операции `_add`
+        и `_remove` несовместимы с заменой той же секции. Пустые операции
+        и повтор идентичных изменений сохраняют версию. При расхождении
+        данных добавление возвращает `409 add_conflict`.
+        У групп, включая пользовательские, ключ удаления содержит
+        `parameter`, все явно заданные условия и `text` для enum.
+        Удаление и добавление по одному ключу заменяют значение параметра.
+        Ссылки удаляются по обозначению или коду. `sources_remove`
+        сохраняет определение источника. Операции над исполнениями
+        требуют непустой уникальной метки с учётом регистра после обрезки
+        пробелов. Повтор метки с другими данными и несовпадение `expect`
+        вызывают `409 variant_conflict`. Обновление сохраняет позицию
+        и пропущенные секции. Любая ошибка отменяет всю запись.
+        Если `system` пропущен и автодетект дописывает часть обозначения
+        или меняет сохранённую систему, правка вызывает `designation_mismatch`.
+        Атрибуты удаляются по точным кодам с учётом пробелов.
       oneOf:
         - type: string
         - type: object
@@ -1874,9 +1929,101 @@ components:
                     properties:
                       code: {type: string}
                       note: {type: string}
+            fields_remove: {$ref: "#/components/schemas/StringList"}
+            attributes_remove: {$ref: "#/components/schemas/StringList"}
+            manufacturers_add: {$ref: "#/components/schemas/StringList"}
+            manufacturers_remove: {$ref: "#/components/schemas/StringList"}
+            analogs_remove: {$ref: "#/components/schemas/StringList"}
+            sources_remove: {$ref: "#/components/schemas/StringList"}
+            synonyms_remove: {$ref: "#/components/schemas/StringList"}
+            parameters: {$ref: "#/components/schemas/ParameterList"}
+            parameters_add: {$ref: "#/components/schemas/ParameterList"}
+            parameters_remove: {$ref: "#/components/schemas/ParameterList"}
+            ratings: {$ref: "#/components/schemas/ParameterList"}
+            ratings_add: {$ref: "#/components/schemas/ParameterList"}
+            ratings_remove: {$ref: "#/components/schemas/ParameterList"}
+            dimensions: {$ref: "#/components/schemas/ParameterList"}
+            dimensions_add: {$ref: "#/components/schemas/ParameterList"}
+            dimensions_remove: {$ref: "#/components/schemas/ParameterList"}
+            fields_add: {$ref: "#/components/schemas/DeviceRecord/oneOf/1/properties/fields"}
+            attributes_add: {$ref: "#/components/schemas/DeviceRecord/oneOf/1/properties/attributes"}
+            analogs_add: {$ref: "#/components/schemas/DeviceRecord/oneOf/1/properties/analogs"}
+            synonyms_add: {$ref: "#/components/schemas/DeviceRecord/oneOf/1/properties/synonyms"}
+            sources_add: {$ref: "#/components/schemas/DeviceRecord/oneOf/1/properties/sources"}
+            variants_add:
+              type: [array, "null"]
+              items:
+                allOf:
+                  - {$ref: "#/components/schemas/DeviceVariant"}
+                  - {$ref: "#/components/schemas/LabeledVariant"}
+            variants_update:
+              type: [array, "null"]
+              items: {$ref: "#/components/schemas/VariantUpdate"}
+            variants_remove:
+              type: [array, "null"]
+              items:
+                oneOf:
+                  - {type: string, minLength: 1}
+                  - {$ref: "#/components/schemas/VariantSelector"}
+    StringList:
+      type: [array, "null"]
+      items: {type: string}
+    ParameterList:
+      type: [array, "null"]
+      items:
+        type: object
+        required: [parameter]
+        properties:
+          parameter: {type: string}
+          text: {type: string}
+          value: {type: number}
+          min: {type: number}
+          max: {type: number}
+        additionalProperties: {type: number}
+    LabeledVariant:
+      type: object
+      required: [label]
+      properties:
+        label: {type: string, minLength: 1}
+    VariantSelector:
+      type: object
+      required: [label]
+      additionalProperties: false
+      properties:
+        label: {type: string, minLength: 1}
+        expect:
+          type: object
+          minProperties: 1
+          additionalProperties:
+            oneOf:
+              - type: number
+              - type: object
+                additionalProperties: false
+                minProperties: 1
+                properties:
+                  min: {type: number}
+                  max: {type: number}
+                  value: {type: number}
+    VariantUpdate:
+      allOf:
+        - {$ref: "#/components/schemas/LabeledVariant"}
+        - {$ref: "#/components/schemas/DeviceVariant"}
+        - type: object
+          properties:
+            attributes_add: {type: [object, "null"]}
+            attributes_remove: {$ref: "#/components/schemas/StringList"}
+            parameters_add: {$ref: "#/components/schemas/ParameterList"}
+            parameters_remove: {$ref: "#/components/schemas/ParameterList"}
+            ratings_add: {$ref: "#/components/schemas/ParameterList"}
+            ratings_remove: {$ref: "#/components/schemas/ParameterList"}
+            dimensions_add: {$ref: "#/components/schemas/ParameterList"}
+            dimensions_remove: {$ref: "#/components/schemas/ParameterList"}
     DeviceVariant:
       type: object
       properties:
+        parameters: {$ref: "#/components/schemas/ParameterList"}
+        ratings: {$ref: "#/components/schemas/ParameterList"}
+        dimensions: {$ref: "#/components/schemas/ParameterList"}
         label: {type: string}
         attributes:
           type: [object, "null"]

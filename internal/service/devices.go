@@ -41,6 +41,7 @@ type resolvedAnalog struct {
 // и Synonym регистрируются по порядку файла после успешной проверки
 // записи.
 type PendingDesignations struct {
+	preview *devicePreview
 	Records func(kind domain.Kind, designation string) bool
 	Created func(kind domain.Kind, designation string) bool
 	Synonym func(kind domain.Kind, designation string) (ownerDesignation string, claimed bool)
@@ -116,7 +117,8 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 			return nil, nil, nil, nil, nil, err
 		}
 		defer rtx.Rollback() //nolint:errcheck — откат транзакции чтения
-		return s.readMerged(ctx, rtx, merger, p, &in, explicit, pending)
+		preview := in
+		return s.readMerged(ctx, rtx, merger, p, &preview, explicit, pending, "")
 	}()
 	if err != nil {
 		return "", err
@@ -139,6 +141,9 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 		outcome = OutcomeAdded
 	}
 	if !write {
+		if pending.preview != nil {
+			pending.preview.save(p, cur, merged, in.Sources != nil)
+		}
 		return outcome, nil // dry-run: записи нет — транзакция чтения откатится
 	}
 
@@ -182,7 +187,7 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 		}
 		merger = &stateMerger{snap: snap}
 	}
-	dev, cur, merged, analogs, sourceRefs, err := s.readMerged(ctx, tx, merger, p, &in, explicit, pending)
+	dev, cur, merged, analogs, sourceRefs, err := s.readMerged(ctx, tx, merger, p, &in, explicit, pending, "")
 	if err != nil {
 		return "", err
 	}
@@ -199,16 +204,48 @@ func (s *DeviceService) applyUpsert(ctx context.Context, in DeviceInput,
 	return OutcomeUpdatedExisting, writeUpsert(ctx, tx, dev.ID, p, in, merged, analogs, sourceRefs, snap, false)
 }
 
+func (in *DeviceInput) hasEdits() bool {
+	return in.FieldsAdd != nil || in.FieldsRemove != nil ||
+		in.AttributesAdd != nil || in.AttributesRemove != nil ||
+		in.SectionsAdd != nil || in.SectionsRemove != nil ||
+		in.ManufacturersAdd != nil || in.ManufacturersRemove != nil ||
+		in.AnalogsAdd != nil || in.AnalogsRemove != nil ||
+		in.SynonymsAdd != nil || in.SynonymsRemove != nil ||
+		in.SourcesAdd != nil || in.SourcesRemove != nil ||
+		in.VariantsAdd != nil || in.VariantsRemove != nil || in.VariantsUpdate != nil
+}
+
 // readMerged читает запись в транзакции (чтения либо записи) и строит
 // слитое состояние: поиск по ключу, текущие секции, разрешение аналогов,
 // синонимов и источников.
 func (s *DeviceService) readMerged(ctx context.Context, tx *storage.Tx, merger *stateMerger,
 	p domain.ParsedDesignation, in *DeviceInput, explicit []domain.Field,
-	pending PendingDesignations) (*storage.DeviceRow, *deviceState, *deviceState,
+	pending PendingDesignations, oldSystem domain.System) (*storage.DeviceRow, *deviceState, *deviceState,
 	[]resolvedAnalog, []storage.DeviceSourceRef, error) {
 	dev, err := tx.FindDevice(ctx, p.Kind, p.Designation)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
+	}
+	var cached *deviceState
+	if pending.preview != nil {
+		if prior, ok := pending.preview.records[previewKey{p.Kind, p.Designation}]; ok {
+			cached = prior.state
+			if dev == nil {
+				dev = &storage.DeviceRow{Kind: p.Kind, Designation: p.Designation}
+			}
+			dev.System = prior.system
+		}
+	}
+	// Автодетект не должен перенести правку на другое обозначение
+	// или сменить систему с потерей явных полей.
+	if oldSystem == "" && in.System == "" && in.hasEdits() {
+		name, err := domain.Canonicalize(in.Name)
+		if err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+		if name != p.Designation || dev != nil && dev.System != p.System {
+			return nil, nil, nil, nil, nil, domain.NewErrorf(domain.CodeDesignationMismatch, domain.MsgEditAddress, in.Name)
+		}
 	}
 	var deviceID int64
 	if dev != nil {
@@ -223,6 +260,9 @@ func (s *DeviceService) readMerged(ctx context.Context, tx *storage.Tx, merger *
 		if err != nil {
 			return nil, nil, nil, nil, nil, err
 		}
+		if owner != nil && pending.superseded(p.Kind, owner.Designation) {
+			owner = nil
+		}
 		if owner == nil && pending.Synonym != nil {
 			if claimOwner, claimed := pending.Synonym(p.Kind, p.Designation); claimed {
 				return nil, nil, nil, nil, nil, domain.NewErrorf(domain.CodeAlreadyExists,
@@ -234,18 +274,46 @@ func (s *DeviceService) readMerged(ctx context.Context, tx *storage.Tx, merger *
 				domain.MsgSvcSynonymOwnerConflict, p.Designation, owner.Designation)
 		}
 	}
-	var cur *deviceState
-	if dev != nil {
+	cur := cached
+	if cur == nil && dev != nil {
 		cur, err = merger.loadState(ctx, tx, deviceID, p)
 		if err != nil {
 			return nil, nil, nil, nil, nil, err
 		}
-	} else {
+	} else if cur == nil {
 		cur = &deviceState{groupValues: make(map[string][]stateValue)}
+	}
+	// При Rename строка уже содержит новую систему. Продукты прежнего
+	// разбора исключаем до добавления явных полей новой системы.
+	if oldSystem == "" && dev != nil {
+		oldSystem = dev.System
+	}
+	if oldSystem != "" && oldSystem != p.System && in.Fields == nil {
+		next := *cur
+		next.fields, err = carryFields(cur.fields, oldSystem, p, merger.snap)
+		if err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+		cur = &next
+	}
+	if err := merger.expandEdits(in, cur, p); err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	if in.FieldsAdd != nil || in.FieldsRemove != nil {
+		explicit = *in.Fields
 	}
 	var analogs []resolvedAnalog
 	if in.Analogs != nil {
-		analogs, err = resolveAnalogs(ctx, tx, p.Kind, p.Designation, *in.Analogs, pending)
+		// Если цель переименовали и прежнее обозначение уже заняла другая
+		// запись, сохранённая ссылка по-прежнему принадлежит исходной цели.
+		var retained map[string]int64
+		if in.AnalogsAdd != nil || in.AnalogsRemove != nil {
+			retained = make(map[string]int64, len(cur.analogs))
+			for _, a := range cur.analogs {
+				retained[a.Designation] = a.TargetID
+			}
+		}
+		analogs, err = resolveAnalogs(ctx, tx, p.Kind, p.Designation, *in.Analogs, pending, retained)
 		if err != nil {
 			return nil, nil, nil, nil, nil, err
 		}
@@ -260,7 +328,15 @@ func (s *DeviceService) readMerged(ctx context.Context, tx *storage.Tx, merger *
 	var sourceRefs []storage.DeviceSourceRef
 	var stateSources []stateSource
 	if in.Sources != nil {
-		sourceRefs, err = resolveDeviceSources(ctx, tx, *in.Sources, pending.Sources)
+		if err := lockDeviceSources(ctx, tx, cur.sources, *in.Sources); err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+		if pending.preview != nil && in.SourcesRemove == nil {
+			if err := pending.preview.checkSources(ctx, tx, cur.sources); err != nil {
+				return nil, nil, nil, nil, nil, err
+			}
+		}
+		sourceRefs, err = resolveDeviceSources(ctx, tx, *in.Sources, pending)
 		if err != nil {
 			return nil, nil, nil, nil, nil, err
 		}
@@ -268,15 +344,9 @@ func (s *DeviceService) readMerged(ctx context.Context, tx *storage.Tx, merger *
 	}
 	var stateAnalogs []stateAnalog
 	for _, a := range analogs {
-		stateAnalogs = append(stateAnalogs, stateAnalog{Designation: a.designation, Note: a.note})
+		stateAnalogs = append(stateAnalogs, stateAnalog{TargetID: a.id, Designation: a.designation, Note: a.note})
 	}
 	merged := merger.merge(cur, in, explicit, stateAnalogs, synonyms, stateSources)
-	if dev != nil && dev.System != p.System && in.Fields == nil {
-		merged.fields, err = carryFields(merged.fields, dev.System, p, merger.snap)
-		if err != nil {
-			return nil, nil, nil, nil, nil, err
-		}
-	}
 	return dev, cur, merged, analogs, sourceRefs, nil
 }
 
@@ -361,6 +431,21 @@ func validateSections(in DeviceInput, p domain.ParsedDesignation, snap *catalog.
 // при проверке внешних ключей после смены обозначений.
 func designationClaims(name string, in *DeviceInput) ([]string, error) {
 	claims := []string{name}
+	for _, a := range in.AnalogsAdd {
+		claims = append(claims, a.Designation)
+	}
+	for _, s := range in.SynonymsAdd {
+		claims = append(claims, s.Designation)
+	}
+	claims = append(claims, in.SynonymsRemove...)
+	claims = append(claims, in.AnalogsRemove...)
+	for i := 1; i < len(claims); i++ {
+		c, err := domain.Canonicalize(claims[i])
+		if err != nil {
+			return nil, err
+		}
+		claims[i] = c
+	}
 	if in.Analogs != nil {
 		for _, analog := range *in.Analogs {
 			canonical, err := domain.Canonicalize(analog.Designation)
@@ -505,7 +590,7 @@ func writeSections(ctx context.Context, tx *storage.Tx, deviceID int64,
 		}
 	}
 	if in.Sources != nil {
-		if err := tx.ReplaceDeviceSources(ctx, deviceID, sourceRefs); err != nil {
+		if err := tx.ReplaceDeviceSources(ctx, deviceID, sourceRefs, in.SourcesRemove == nil); err != nil {
 			return err
 		}
 	}
@@ -647,7 +732,7 @@ func attrsToRows(attrs []catalog.AttributeValue) []storage.AttrRow {
 // замены именно в этом направлении. pending (dry-run) допускает цель,
 // применённую этим же прогоном импорта ранее (симуляция строк БД).
 func resolveAnalogs(ctx context.Context, tx *storage.Tx, kind domain.Kind,
-	ownerDesignation string, list []AnalogInput, pending PendingDesignations) ([]resolvedAnalog, error) {
+	ownerDesignation string, list []AnalogInput, pending PendingDesignations, retained map[string]int64) ([]resolvedAnalog, error) {
 	seen := make(map[string]bool, len(list))
 	out := make([]resolvedAnalog, 0, len(list))
 	for _, a := range list {
@@ -665,14 +750,18 @@ func resolveAnalogs(ctx context.Context, tx *storage.Tx, kind domain.Kind,
 			return nil, domain.NewErrorf(domain.CodeValidationFailed, domain.MsgSvcAnalogDuplicate, canonical)
 		}
 		seen[canonical] = true
+		if id, ok := retained[canonical]; ok {
+			out = append(out, resolvedAnalog{id: id, designation: canonical, note: strings.TrimSpace(a.Note)})
+			continue
+		}
 		dev, err := tx.FindDevice(ctx, kind, canonical)
 		if err != nil {
 			return nil, err
 		}
 		if dev == nil {
 			if pending.Records != nil && pending.Records(kind, canonical) {
-				// Цель будет создана этим же прогоном: dry-run без записи,
-				// идентификатор не используется.
+				// Идентификатор подставит запись группы взаимных аналогов.
+				// Для контрольного прогона достаточно обозначения.
 				out = append(out, resolvedAnalog{designation: canonical, note: strings.TrimSpace(a.Note)})
 				continue
 			}
@@ -732,7 +821,7 @@ func resolveSynonyms(ctx context.Context, tx *storage.Tx, kind domain.Kind,
 		if err != nil {
 			return nil, err
 		}
-		if owner != nil && owner.DeviceID != deviceID {
+		if owner != nil && owner.DeviceID != deviceID && !pending.superseded(kind, owner.Designation) {
 			return nil, domain.NewErrorf(domain.CodeValidationFailed,
 				domain.MsgSvcSynonymConflictOther, canonical, owner.Designation)
 		}
@@ -858,9 +947,7 @@ func (s *DeviceService) ListIDsByKind(ctx context.Context, kind domain.Kind) ([]
 // Удаление атомарно по ключу в транзакции записи (без окна между поиском
 // и удалением): конкурентное удаление того же обозначения оставляет этот
 // вызов без «пустого» успеха и без инкремента ревизии. Удаление
-// инкрементирует data_revision и пишет событие change_events (op=deleted;
-// компенсационные удаления импортёра идут этим же путём — событие
-// возникает само).
+// инкрементирует data_revision и пишет событие change_events (op=deleted).
 func (s *DeviceService) Delete(ctx context.Context, kind domain.Kind, designation string) (bool, error) {
 	snap, err := s.app.cache.Snapshot(ctx)
 	if err != nil {
