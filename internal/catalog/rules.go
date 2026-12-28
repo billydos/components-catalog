@@ -267,11 +267,9 @@ func (resistorVariantPowerRule) CheckDevice(_ *Engine, d *Device) []Problem {
 	return probs
 }
 
-// relayVariantCoilRule — исполнение реле (паспорт, 03 §7) обязано иметь
-// сопротивление обмотки Rcoil (диапазон допуска) и обмоточный номинал:
-// VcoilNom (точный) либо Ipickup (не более) — токовые паспорта без
-// номинального напряжения; уникальность метки-паспорта в пределах записи
-// (привязка — класс relay, kind_validation_rules).
+// relayVariantCoilRule проверяет параметры обмотки и уникальность меток.
+// В паспорте вместо номинального напряжения могут быть указаны
+// только напряжение или ток срабатывания (план 03 §7).
 type relayVariantCoilRule struct{}
 
 func (relayVariantCoilRule) Code() string { return "relay_variant_coil" }
@@ -287,9 +285,10 @@ func (relayVariantCoilRule) CheckDevice(_ *Engine, d *Device) []Problem {
 		if _, ok := paramAny(v.Values, "Rcoil"); !ok {
 			probs = append(probs, ruleProblem(domain.MsgRuleRelayVariantRcoilMissing, name))
 		}
-		_, hasVoltage := paramAny(v.Values, "VcoilNom")
+		_, hasNominal := paramAny(v.Values, "VcoilNom")
+		_, hasPickupVoltage := paramAny(v.Values, "Vpickup")
 		_, hasCurrent := paramAny(v.Values, "Ipickup")
-		if !hasVoltage && !hasCurrent {
+		if !hasNominal && !hasPickupVoltage && !hasCurrent {
 			probs = append(probs, ruleProblem(domain.MsgRuleRelayVariantNominalMissing, name))
 		}
 		if v.Label != "" {

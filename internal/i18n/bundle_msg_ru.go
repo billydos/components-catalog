@@ -200,7 +200,7 @@ var messageFormatsRu = map[string]string{
 	"rule_variant_pnom_dup":           "вариант %[1]s: Pnom повторяется (уже задан вариантом %[2]s)",
 	"rule_variant_pnom_missing":       "вариант %[1]s: отсутствует обязательный параметр Pnom",
 	"rule_variant_rcoil_missing":      "вариант %[1]s: отсутствует обязательный параметр Rcoil",
-	"rule_variant_nominal_missing":    "вариант %[1]s: не задан обмоточный номинал (VcoilNom либо Ipickup)",
+	"rule_variant_nominal_missing":    "вариант %[1]s: требуется хотя бы один из параметров VcoilNom, Vpickup или Ipickup",
 	"rule_variant_vnom_missing":       "вариант %[1]s: отсутствует обязательный параметр Vnom",
 	"rule_year_order":                 "атрибуты «yearFrom» и «yearTo»: год начала должен быть меньше года окончания",
 	"rule_year_range_value":           "атрибут «%[1]s»: год вне диапазона 1949–2100",

@@ -476,7 +476,7 @@ func namesRu() catalogNames {
 			"year_range":             "годы выпуска: yearFrom < yearTo; диапазон 1949–2100",
 			"cap_dimensions_form":    "согласованность формы корпуса: прямоугольная (length+width+height) либо цилиндрическая — осевая (diameter+leadLength) или радиальная (diameter+height), смешение — ошибка",
 			"cap_variant_matrix":     "вариант конденсатора: обязательны Vnom и Cnom, габариты — согласованным набором формы корпуса; уникальны метка и ячейка матрицы (caseVariant, Vnom, Cnom) в пределах записи",
-			"relay_variant_coil":     "вариант реле (паспорт): обязательны Rcoil и обмоточный номинал (VcoilNom, для токовых обмоток — Ipickup), уникальность метки",
+			"relay_variant_coil":     "вариант реле: обязательны Rcoil и хотя бы один из параметров VcoilNom, Vpickup или Ipickup. Метки должны быть уникальны.",
 			"resistor_variant_power": "вариант резистора: обязателен Pnom, уникальность Pnom и метки",
 		},
 		enumValues: map[string]map[string]string{

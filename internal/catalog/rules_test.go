@@ -234,8 +234,7 @@ func TestResistorVariants(t *testing.T) {
 	})
 }
 
-// relay_variant_coil: паспорта обмоток реле (03 §7) — обязательны Rcoil и
-// обмоточный номинал (VcoilNom либо Ipickup для токовых обмоток).
+// TestRelayVariants проверяет требования к паспортам обмоток реле (план 03 §7).
 func TestRelayVariants(t *testing.T) {
 	e := seedEngine(t)
 	base := catalog.Device{
@@ -265,13 +264,24 @@ func TestRelayVariants(t *testing.T) {
 		t.Fatalf("паспорта РЭС-9: %v", messages(probs))
 	}
 
-	t.Run("вариант без обмоточного номинала", func(t *testing.T) {
+	t.Run("сопротивление и напряжение срабатывания", func(t *testing.T) {
+		d := base
+		d.Designation = "РЭС-55А"
+		d.Variants = []catalog.Variant{{Label: "РС4.569.600-00", Values: []catalog.ParameterValue{
+			{Parameter: "Rcoil", Section: "parameters", Min: f(1598), Max: f(2162)},
+			{Parameter: "Vpickup", Section: "parameters", Max: f(16.2)},
+		}}}
+		if probs := e.ValidateDevice(&d); len(probs) != 0 {
+			t.Fatalf("РЭС-55А: %v", messages(probs))
+		}
+	})
+	t.Run("вариант без номинального напряжения и параметров срабатывания", func(t *testing.T) {
 		d := base
 		d.Variants = []catalog.Variant{{Label: "РС4.529.029-03", Values: []catalog.ParameterValue{
 			{Parameter: "Rcoil", Section: "parameters", Min: f(27), Max: f(33)},
 		}}}
 		probs := e.ValidateDevice(&d)
-		if len(probs) != 1 || probs[0].Message != "variant «РС4.529.029-03»: coil nominal is missing (VcoilNom or Ipickup)" {
+		if len(probs) != 1 || probs[0].Message != "variant «РС4.529.029-03»: at least one of VcoilNom, Vpickup, or Ipickup is required" {
 			t.Fatalf(" got: %v", messages(probs))
 		}
 	})

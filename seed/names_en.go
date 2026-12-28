@@ -481,7 +481,7 @@ func namesEn() catalogNames {
 			"year_range":             "production years: yearFrom < yearTo; range 1949–2100",
 			"cap_dimensions_form":    "case form consistency: rectangular (length+width+height) or cylindrical — axial (diameter+leadLength) or radial (diameter+height); mixing is an error",
 			"cap_variant_matrix":     "capacitor variant: Vnom and Cnom are mandatory, dimensions follow a consistent case form; label and matrix cell (caseVariant, Vnom, Cnom) are unique within the record",
-			"relay_variant_coil":     "relay variant (passport): Rcoil and a coil nominal (VcoilNom, or Ipickup for current windings) are mandatory, label uniqueness",
+			"relay_variant_coil":     "Each relay variant requires Rcoil and at least one of VcoilNom, Vpickup, or Ipickup. Labels must be unique.",
 			"resistor_variant_power": "resistor variant: Pnom is mandatory, Pnom and label uniqueness",
 		},
 		enumValues: map[string]map[string]string{
