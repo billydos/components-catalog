@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -281,11 +282,62 @@ func runVerifiedSuite(t *testing.T, factory configFactory) {
 		}
 	})
 
+	t.Run("RelayPickupVoltages", func(t *testing.T) {
+		card, found, err := app.Services().Devices.Get(context.Background(), domain.KindRelay, "РЭС-55")
+		if err != nil || !found {
+			t.Fatalf("карточка РЭС-55: %v %v", found, err)
+		}
+		// В таблице 3-11 обе колонки срабатывания содержат напряжения.
+		// В карточку входят только нормы при поставке.
+		type limits struct{ pickup, dropout float64 }
+		first := []limits{
+			{16.2, 1.8}, {7.3, 0.85}, {3.25, 0.35}, {2.5, 0.3}, {1.72, 0.2},
+			{14.7, 1.6}, {6.3, 0.75}, {2.75, 0.3}, {2.12, 0.25}, {1.46, 0.18},
+		}
+		want := make(map[string]limits)
+		for _, series := range []string{"РС4.569.600", "РС4.569.625"} {
+			values := first
+			if series == "РС4.569.600" {
+				values = append(values, limits{5.9, 0.9}, limits{2.6, 0.4}, limits{24, 3.5})
+			}
+			for i, value := range append(values, first[:5]...) {
+				want[fmt.Sprintf("%s-%02d", series, i)] = value
+			}
+		}
+		for _, v := range card.Variants {
+			expected, ok := want[v.Label]
+			if !ok {
+				t.Errorf("неожиданный паспорт %s", v.Label)
+				continue
+			}
+			delete(want, v.Label)
+			var got limits
+			for _, g := range v.Groups {
+				for _, val := range g.Values {
+					switch val.Parameter {
+					case "Vpickup":
+						if val.Max != nil {
+							got.pickup = *val.Max
+						}
+					case "Vdropout":
+						if val.Min != nil {
+							got.dropout = *val.Min
+						}
+					case "Ipickup", "VcoilNom":
+						t.Errorf("%s: в таблице 3-11 нет %s", v.Label, val.Parameter)
+					}
+				}
+			}
+			if got != expected {
+				t.Errorf("%s: напряжения %v, ожидались %v", v.Label, got, expected)
+			}
+		}
+		if len(want) != 0 {
+			t.Errorf("пропущены паспорта: %v", want)
+		}
+	})
+
 	t.Run("RelayCoilVariants", func(t *testing.T) {
-		// Паспорта обмоток (relay_variant_coil, отчёт 08 §5): у записи
-		// с исполнениями каждый вариант несёт Rcoil и обмоточный номинал
-		// VcoilNom/Ipickup; метки-паспорта уникальны; запись без
-		// исполнений допустима (обмотка не выверена).
 		res9, found, err := app.Services().Devices.Get(context.Background(), domain.KindRelay, "РЭС-9")
 		if err != nil || !found {
 			t.Fatalf("карточка РЭС-9: %v %v", found, err)
@@ -302,14 +354,16 @@ func runVerifiedSuite(t *testing.T, factory configFactory) {
 					case "Rcoil":
 						hasR = val.Min != nil && val.Max != nil
 					case "VcoilNom":
-						hasV = val.Exact != nil
+						hasV = hasV || val.Exact != nil
+					case "Vpickup":
+						hasV = hasV || val.Max != nil
 					case "Ipickup":
 						hasI = val.Max != nil
 					}
 				}
 			}
 			if !hasR || (!hasV && !hasI) {
-				t.Errorf("паспорт «%s»: Rcoil/номинал не полны (R=%v V=%v I=%v)", v.Label, hasR, hasV, hasI)
+				t.Errorf("паспорт «%s»: неполные параметры обмотки (R=%v V=%v I=%v)", v.Label, hasR, hasV, hasI)
 			}
 			if seen[v.Label] {
 				t.Errorf("паспорт «%s»: метка повторяется", v.Label)

@@ -23,6 +23,9 @@
     { "code": "ds_res_47", "type": "datasheet", "title": "Datasheet: РЭС-47 (rudatasheet.ru)", "urls": ["https://rudatasheet.ru/relay/res47/"] },
     { "code": "ds_res_49", "type": "datasheet", "title": "Datasheet: РЭС-49 (rudatasheet.ru)", "urls": ["https://rudatasheet.ru/relay/res49/"] },
     { "code": "ds_res_55", "type": "datasheet", "title": "Datasheet: РЭС-55 (www.rezonance.ru)", "urls": ["http://www.rezonance.ru/news/tehinfo/206.htm"] },
+    { "code": "res_55_table_3_11", "type": "handbook", "title": "Частные характеристики реле РЭС55А и РЭС55Б. Таблица 3-11" },
+    { "code": "res_55_start", "type": "web", "title": "НПП «Старт». Реле герконовое РЭС55", "urls": ["https://www.relay-start.ru/products/rele1/res55/index.html"] },
+    { "code": "res_55_data", "type": "datasheet", "title": "Слаботочное электромагнитное миниатюрное реле типа РЭС 55", "urls": ["https://www.kontest.ru/datasheet/unkn0wn/res55a-0001.pdf"] },
     { "code": "ds_res_60", "type": "datasheet", "title": "Datasheet: РЭС-60 (rudatasheet.ru)", "urls": ["https://rudatasheet.ru/relay/res60/"] },
     { "code": "ds_res_9", "type": "datasheet", "title": "Datasheet: РЭС-9 (rudatasheet.ru)", "urls": ["https://rudatasheet.ru/relay/res9/"] },
     { "code": "ds_rkm_1", "type": "datasheet", "title": "Datasheet: РКМ-1 (rudatasheet.ru)", "urls": ["https://rudatasheet.ru/relay/rkm1/"] },
@@ -389,11 +392,14 @@
       "system": "other",
       "fields": { "series": "РЭС", "dev_number": 55 },
       "attributes": {
-        "relayType": "electromagnetic",
-        "description": "миниатюрное негерметичное пылебрызгозащищённое",
+        "relayType": "reed", "contactForm": "1П",
+        "description": "РЭС55А (РС4.569.600) предназначено для печатного монтажа, РЭС55Б (РС4.569.625) для объёмного.",
         "spec": ["РС0.456.011ТУ"]
       },
-      "sources": ["ds_res_55"],
+      "sources": [
+        { "code": "res_55_table_3_11", "note": "Сопротивление обмотки и напряжения срабатывания и отпускания в стадии поставки" },
+        "res_55_start", "res_55_data", "ds_res_55"
+      ],
       "parameters": [
         { "parameter": "Rins", "min": 500000000 },
         { "parameter": "Vtest", "min": 500 }
@@ -402,61 +408,141 @@
         { "parameter": "Temp", "min": -60, "max": 85 }
       ],
       "dimensions": [ { "parameter": "massMax", "value": 6 } ],
-      "variants": [                                // паспорта РС4.569.600-00…-17 (моточные данные)
+      "variants": [                               // таблица 3-11, в стадии поставки
+        // РЭС55А
         { "label": "РС4.569.600-00", "parameters": [
-          { "parameter": "Rcoil", "min": 1598, "max": 2162 },      // 1880 ±282
-          { "parameter": "Ipickup", "max": 18.6 } ] },
+          { "parameter": "Rcoil", "min": 1598, "max": 2162 },
+          { "parameter": "Vpickup", "max": 16.2 },
+          { "parameter": "Vdropout", "min": 1.8 } ] },
         { "label": "РС4.569.600-01", "parameters": [
-          { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },    // 377 ±56,5
-          { "parameter": "Ipickup", "max": 8.2 } ] },
+          { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },
+          { "parameter": "Vpickup", "max": 7.3 },
+          { "parameter": "Vdropout", "min": 0.85 } ] },
         { "label": "РС4.569.600-02", "parameters": [
-          { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },     // 95 ±14,2
-          { "parameter": "Ipickup", "max": 3.75 } ] },
+          { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },
+          { "parameter": "Vpickup", "max": 3.25 },
+          { "parameter": "Vdropout", "min": 0.35 } ] },
         { "label": "РС4.569.600-03", "parameters": [
-          { "parameter": "Rcoil", "min": 57, "max": 77 },          // 67 ±10
-          { "parameter": "Ipickup", "max": 2.9 } ] },
+          { "parameter": "Rcoil", "min": 57, "max": 77 },
+          { "parameter": "Vpickup", "max": 2.5 },
+          { "parameter": "Vdropout", "min": 0.3 } ] },
         { "label": "РС4.569.600-04", "parameters": [
-          { "parameter": "Rcoil", "min": 31.5, "max": 38.5 },      // 35 ±3,5
-          { "parameter": "Ipickup", "max": 2 } ] },
+          { "parameter": "Rcoil", "min": 31.5, "max": 38.5 },
+          { "parameter": "Vpickup", "max": 1.72 },
+          { "parameter": "Vdropout", "min": 0.2 } ] },
         { "label": "РС4.569.600-05", "parameters": [
           { "parameter": "Rcoil", "min": 1598, "max": 2162 },
-          { "parameter": "Ipickup", "max": 16.3 } ] },
+          { "parameter": "Vpickup", "max": 14.7 },
+          { "parameter": "Vdropout", "min": 1.6 } ] },
         { "label": "РС4.569.600-06", "parameters": [
           { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },
-          { "parameter": "Ipickup", "max": 7.3 } ] },
+          { "parameter": "Vpickup", "max": 6.3 },
+          { "parameter": "Vdropout", "min": 0.75 } ] },
         { "label": "РС4.569.600-07", "parameters": [
           { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },
-          { "parameter": "Ipickup", "max": 3.2 } ] },
+          { "parameter": "Vpickup", "max": 2.75 },
+          { "parameter": "Vdropout", "min": 0.3 } ] },
         { "label": "РС4.569.600-08", "parameters": [
           { "parameter": "Rcoil", "min": 57, "max": 77 },
-          { "parameter": "Ipickup", "max": 2.45 } ] },
+          { "parameter": "Vpickup", "max": 2.12 },
+          { "parameter": "Vdropout", "min": 0.25 } ] },
         { "label": "РС4.569.600-09", "parameters": [
           { "parameter": "Rcoil", "min": 31.5, "max": 38.5 },
-          { "parameter": "Ipickup", "max": 1.7 } ] },
+          { "parameter": "Vpickup", "max": 1.46 },
+          { "parameter": "Vdropout", "min": 0.18 } ] },
         { "label": "РС4.569.600-10", "parameters": [
           { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },
-          { "parameter": "Ipickup", "max": 6.8 } ] },
+          { "parameter": "Vpickup", "max": 5.9 },
+          { "parameter": "Vdropout", "min": 0.9 } ] },
         { "label": "РС4.569.600-11", "parameters": [
           { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },
-          { "parameter": "Ipickup", "max": 3 } ] },
+          { "parameter": "Vpickup", "max": 2.6 },
+          { "parameter": "Vdropout", "min": 0.4 } ] },
         { "label": "РС4.569.600-12", "parameters": [
-          { "parameter": "Rcoil", "min": 3520, "max": 5280 },      // 4400 ±880
-          { "parameter": "Ipickup", "max": 28 } ] },
+          { "parameter": "Rcoil", "min": 3520, "max": 5280 },
+          { "parameter": "Vpickup", "max": 24 },
+          { "parameter": "Vdropout", "min": 3.5 } ] },
         { "label": "РС4.569.600-13", "parameters": [
           { "parameter": "Rcoil", "min": 1598, "max": 2162 },
-          { "parameter": "Ipickup", "max": 18.6 } ] },
+          { "parameter": "Vpickup", "max": 16.2 },
+          { "parameter": "Vdropout", "min": 1.8 } ] },
         { "label": "РС4.569.600-14", "parameters": [
           { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },
-          { "parameter": "Ipickup", "max": 8.2 } ] },
+          { "parameter": "Vpickup", "max": 7.3 },
+          { "parameter": "Vdropout", "min": 0.85 } ] },
         { "label": "РС4.569.600-15", "parameters": [
           { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },
-          { "parameter": "Ipickup", "max": 3.75 } ] },
+          { "parameter": "Vpickup", "max": 3.25 },
+          { "parameter": "Vdropout", "min": 0.35 } ] },
         { "label": "РС4.569.600-16", "parameters": [
           { "parameter": "Rcoil", "min": 57, "max": 77 },
-          { "parameter": "Ipickup", "max": 2.9 } ] },
+          { "parameter": "Vpickup", "max": 2.5 },
+          { "parameter": "Vdropout", "min": 0.3 } ] },
         { "label": "РС4.569.600-17", "parameters": [
           { "parameter": "Rcoil", "min": 31.5, "max": 38.5 },
-          { "parameter": "Ipickup", "max": 2 } ] }
+          { "parameter": "Vpickup", "max": 1.72 },
+          { "parameter": "Vdropout", "min": 0.2 } ] },
+        // РЭС55Б
+        { "label": "РС4.569.625-00", "parameters": [
+          { "parameter": "Rcoil", "min": 1598, "max": 2162 },
+          { "parameter": "Vpickup", "max": 16.2 },
+          { "parameter": "Vdropout", "min": 1.8 } ] },
+        { "label": "РС4.569.625-01", "parameters": [
+          { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },
+          { "parameter": "Vpickup", "max": 7.3 },
+          { "parameter": "Vdropout", "min": 0.85 } ] },
+        { "label": "РС4.569.625-02", "parameters": [
+          { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },
+          { "parameter": "Vpickup", "max": 3.25 },
+          { "parameter": "Vdropout", "min": 0.35 } ] },
+        { "label": "РС4.569.625-03", "parameters": [
+          { "parameter": "Rcoil", "min": 57, "max": 77 },
+          { "parameter": "Vpickup", "max": 2.5 },
+          { "parameter": "Vdropout", "min": 0.3 } ] },
+        { "label": "РС4.569.625-04", "parameters": [
+          { "parameter": "Rcoil", "min": 31.5, "max": 38.5 },
+          { "parameter": "Vpickup", "max": 1.72 },
+          { "parameter": "Vdropout", "min": 0.2 } ] },
+        { "label": "РС4.569.625-05", "parameters": [
+          { "parameter": "Rcoil", "min": 1598, "max": 2162 },
+          { "parameter": "Vpickup", "max": 14.7 },
+          { "parameter": "Vdropout", "min": 1.6 } ] },
+        { "label": "РС4.569.625-06", "parameters": [
+          { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },
+          { "parameter": "Vpickup", "max": 6.3 },
+          { "parameter": "Vdropout", "min": 0.75 } ] },
+        { "label": "РС4.569.625-07", "parameters": [
+          { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },
+          { "parameter": "Vpickup", "max": 2.75 },
+          { "parameter": "Vdropout", "min": 0.3 } ] },
+        { "label": "РС4.569.625-08", "parameters": [
+          { "parameter": "Rcoil", "min": 57, "max": 77 },
+          { "parameter": "Vpickup", "max": 2.12 },
+          { "parameter": "Vdropout", "min": 0.25 } ] },
+        { "label": "РС4.569.625-09", "parameters": [
+          { "parameter": "Rcoil", "min": 31.5, "max": 38.5 },
+          { "parameter": "Vpickup", "max": 1.46 },
+          { "parameter": "Vdropout", "min": 0.18 } ] },
+        { "label": "РС4.569.625-10", "parameters": [
+          { "parameter": "Rcoil", "min": 1598, "max": 2162 },
+          { "parameter": "Vpickup", "max": 16.2 },
+          { "parameter": "Vdropout", "min": 1.8 } ] },
+        { "label": "РС4.569.625-11", "parameters": [
+          { "parameter": "Rcoil", "min": 320.5, "max": 433.5 },
+          { "parameter": "Vpickup", "max": 7.3 },
+          { "parameter": "Vdropout", "min": 0.85 } ] },
+        { "label": "РС4.569.625-12", "parameters": [
+          { "parameter": "Rcoil", "min": 80.8, "max": 109.2 },
+          { "parameter": "Vpickup", "max": 3.25 },
+          { "parameter": "Vdropout", "min": 0.35 } ] },
+        { "label": "РС4.569.625-13", "parameters": [
+          { "parameter": "Rcoil", "min": 57, "max": 77 },
+          { "parameter": "Vpickup", "max": 2.5 },
+          { "parameter": "Vdropout", "min": 0.3 } ] },
+        { "label": "РС4.569.625-14", "parameters": [
+          { "parameter": "Rcoil", "min": 31.5, "max": 38.5 },
+          { "parameter": "Vpickup", "max": 1.72 },
+          { "parameter": "Vdropout", "min": 0.2 } ] }
       ]
     },
     {
